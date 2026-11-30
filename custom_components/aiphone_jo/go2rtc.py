@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import json
 import logging
+import re
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -64,24 +67,108 @@ ERROR_DETAIL = 120
 # Transports and candidate types go2rtc reports for the path of a session.
 PATH_TRANSPORTS = frozenset({"udp", "tcp"})
 PATH_KINDS = frozenset({"host", "srflx", "prflx", "relay"})
+SDP_DIRECTIONS = frozenset({"sendonly", "recvonly", "sendrecv", "inactive"})
+# Payloads that are not media codecs (retransmission, error correction...).
+SDP_HELPER_CODECS = frozenset(
+    {"rtx", "red", "ulpfec", "flexfec-03", "telephone-event", "cn"}
+)
+SDP_CODECS = 4
+# A poll of the stream state slower than this is worth telling: go2rtc, or
+# the machine, is struggling.
+SLOW_POLL = 1.0
 
 
 class Go2RtcError(Exception):
     """go2rtc request failed."""
 
 
+def _address_class(address: str) -> str:
+    """Family and reach of an address, never the address itself."""
+    try:
+        ip = ipaddress.ip_address(address.strip("[]").partition("%")[0])
+    except ValueError:
+        # A host name (mDNS candidates).
+        return "name"
+    if ip.is_loopback:
+        reach = "loopback"
+    elif ip.is_link_local:
+        reach = "link-local"
+    elif ip.is_global:
+        reach = "public"
+    else:
+        reach = "private"
+    return f"ipv{ip.version} {reach}"
+
+
+def _candidate_class(line: str) -> str:
+    """Transport, type and address class of an SDP candidate line."""
+    # a=candidate:foundation component transport priority address port typ type
+    words = line.split()
+    if len(words) < 8:
+        return "unknown"
+    transport = words[2].lower()
+    if transport not in PATH_TRANSPORTS:
+        transport = "unknown"
+    kind = words[7] if words[7] in PATH_KINDS else "unknown"
+    return f"{transport} {kind} {_address_class(words[4])}"
+
+
 def _sdp_summary(sdp: str) -> str:
-    """Media sections and candidate count of an SDP, without any address."""
-    kinds: list[str] = []
-    candidates = 0
-    for line in sdp.splitlines():
+    """What an SDP holds, without any address nor identifier.
+
+    Media sections with their direction and codecs, the encryption role
+    (``setup``), and the candidates counted by transport, type and class of
+    address ("2 udp host ipv4 public").
+    """
+    media: list[dict[str, Any]] = []
+    setup: list[str] = []
+    candidates: Counter[str] = Counter()
+    lite = False
+    for raw in sdp.splitlines():
+        line = raw.strip()
         if line.startswith("m="):
             kind, _, rest = line[2:].partition(" ")
-            port = rest.partition(" ")[0]
-            kinds.append(f"{kind} (rejected)" if port == "0" else kind)
+            rejected = rest.partition(" ")[0] == "0"
+            media.append({"kind": kind, "rejected": rejected, "codecs": []})
         elif line.startswith("a=candidate:"):
-            candidates += 1
-    return f"{'+'.join(kinds) or 'no media'}, {candidates} candidates"
+            candidates[_candidate_class(line)] += 1
+        elif line.startswith("a=setup:"):
+            role = line[8:]
+            if role in ("actpass", "active", "passive") and role not in setup:
+                setup.append(role)
+        elif line == "a=ice-lite":
+            lite = True
+        elif media and line[2:] in SDP_DIRECTIONS and line.startswith("a="):
+            media[-1]["direction"] = line[2:]
+        elif media and line.startswith("a=rtpmap:"):
+            name = line.partition(" ")[2].partition("/")[0]
+            codecs = media[-1]["codecs"]
+            if (
+                re.fullmatch(r"[\w.-]{1,16}", name)
+                and name.lower() not in SDP_HELPER_CODECS
+                and name not in codecs
+            ):
+                codecs.append(name)
+    parts: list[str] = []
+    for section in media:
+        words = [section["kind"]]
+        if section["rejected"]:
+            words.append("(rejected)")
+        if direction := section.get("direction"):
+            words.append(direction)
+        words.extend(section["codecs"][:SDP_CODECS])
+        parts.append(" ".join(words))
+    if not parts:
+        parts.append("no media")
+    if setup:
+        parts.append("setup " + "/".join(setup))
+    if lite:
+        parts.append("ice-lite")
+    parts.append(
+        " + ".join(f"{count} {kind}" for kind, count in sorted(candidates.items()))
+        or "no candidate"
+    )
+    return ", ".join(parts)
 
 
 def _pushed_sessions(info: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -104,12 +191,44 @@ def _sessions_state(pushed: list[dict[str, Any]]) -> str:
             for receiver in producer.get("receivers") or []
             if isinstance(receiver, dict)
         ]
+        # go2rtc leaves the counter out while it is zero.
         received = producer.get("bytes_recv")
         state = ", ".join(tracks) or "no track"
-        if isinstance(received, int):
-            state += f", {received} bytes received"
+        state += f", {received if isinstance(received, int) else 0} bytes received"
         parts.append(state)
     return "; ".join(parts)
+
+
+def _consumers_state(info: dict[str, Any] | None) -> str:
+    """Viewers of a stream and the packets go2rtc sent them."""
+    consumers = [
+        consumer
+        for consumer in (info or {}).get("consumers") or []
+        if isinstance(consumer, dict)
+    ]
+    if not consumers:
+        return "no viewer"
+    sent: Counter[str] = Counter()
+    for consumer in consumers:
+        for sender in consumer.get("senders") or []:
+            if isinstance(sender, dict):
+                kind = (sender.get("codec") or {}).get("codec_type")
+                # go2rtc leaves the counter out while it is zero.
+                packets = sender.get("packets")
+                if kind in ("audio", "video"):
+                    sent[kind] += packets if isinstance(packets, int) else 0
+    tracks = ", ".join(
+        f"{kind} {count} packets" for kind, count in sorted(sent.items())
+    )
+    return f"{len(consumers)} viewer(s): {tracks or 'nothing sent'}"
+
+
+def _has_video(producer: dict[str, Any]) -> bool:
+    for receiver in producer.get("receivers") or []:
+        codec = (receiver.get("codec") or {}) if isinstance(receiver, dict) else {}
+        if codec.get("codec_type") == "video" and receiver.get("packets"):
+            return True
+    return False
 
 
 def _pushed_summary(info: dict[str, Any] | None) -> str:
@@ -132,7 +251,8 @@ def _session_path(producer: dict[str, Any]) -> str | None:
 
     Once a session found a path to its peer, go2rtc appends the transport to
     its protocol ("http+udp") and reports the peer's address followed by the
-    type of its candidate: only the transport and that type are kept.
+    type of its candidate. Only the transport, that type and the class of the
+    address (family, public or private) are kept: "udp host ipv4 public".
     """
     protocol = producer.get("protocol")
     if not isinstance(protocol, str) or "+" not in protocol:
@@ -142,12 +262,13 @@ def _session_path(producer: dict[str, Any]) -> str | None:
         transport = "unknown"
     remote = producer.get("remote_addr")
     words = remote.split() if isinstance(remote, str) else []
-    kind = words[1] if len(words) > 1 and words[1] in PATH_KINDS else None
-    return f"{transport} {kind}" if kind else transport
+    if len(words) < 2 or words[1] not in PATH_KINDS:
+        return transport
+    return f"{transport} {words[1]} {_address_class(words[0].rpartition(':')[0])}"
 
 
 @dataclass
-class _SessionWatch:
+class SessionWatch:
     """What the pushed sessions of a stream did while their video was awaited.
 
     go2rtc drops a pushed session as soon as its connection ends, with all
@@ -162,9 +283,13 @@ class _SessionWatch:
     state: str = ""
     path: str | None = None
     path_at: float | None = None
+    polls: int = 0
+    slowest: float = 0.0
 
-    def note(self, info: dict[str, Any] | None) -> None:
-        """Record the state of the stream at one poll."""
+    def note(self, info: dict[str, Any] | None, took: float = 0.0) -> None:
+        """Record the state of the stream at one poll, and how long it took."""
+        self.polls += 1
+        self.slowest = max(self.slowest, took)
         pushed = _pushed_sessions(info)
         self.present = bool(pushed)
         if not pushed:
@@ -183,13 +308,33 @@ class _SessionWatch:
     def summary(self) -> str:
         """Timeline of the sessions, without any address."""
         if self.first is None or self.last is None:
-            return "never seen"
-        seen = f"seen from {self.first:.1f} s"
-        if not self.present:
-            seen += f" to {self.last:.1f} s with {self.state}"
-        if self.path is None:
-            return f"{seen}, no path found"
-        return f"{seen}, path {self.path} by {self.path_at:.1f} s"
+            seen = "never seen"
+        else:
+            seen = f"seen from {self.first:.1f} s"
+            if not self.present:
+                seen += f" to {self.last:.1f} s with {self.state}"
+            if self.path is None:
+                seen += ", no path found"
+            else:
+                seen += f", path {self.path} by {self.path_at:.1f} s"
+        if self.slowest > SLOW_POLL:
+            seen += f", go2rtc slow to answer (up to {self.slowest:.1f} s)"
+        return seen
+
+    def as_dict(self) -> dict[str, Any]:
+        """The same, as fields for the diagnostics."""
+        data: dict[str, Any] = {
+            "polls": self.polls,
+            "slowest_poll_s": round(self.slowest, 2),
+        }
+        if self.first is not None and self.last is not None:
+            data["seen_s"] = round(self.first, 1)
+            if not self.present:
+                data["last_seen_s"] = round(self.last, 1)
+        if self.path is not None and self.path_at is not None:
+            data["path"] = self.path
+            data["path_s"] = round(self.path_at, 1)
+        return data
 
 
 def _frame_error(status: int, body: bytes) -> str:
@@ -205,6 +350,8 @@ class Go2RtcServer:
 
     url: str
     session: aiohttp.ClientSession
+    # Run by Home Assistant (not a server set in the options).
+    managed: bool = False
 
     def api(self, path: str) -> str:
         """Absolute URL of an API path."""
@@ -229,7 +376,7 @@ def async_get_server(
     url = getattr(config, "url", None)
     session = getattr(config, "session", None)
     if isinstance(url, str) and isinstance(session, aiohttp.ClientSession):
-        return Go2RtcServer(url, session)
+        return Go2RtcServer(url, session, managed=True)
     return None
 
 
@@ -382,7 +529,7 @@ class Go2RtcBridge:
         if status not in (200, 201):
             raise Go2RtcError(f"Ingest refused: HTTP {status}")
         answer = body.decode()
-        summary = f"offer {_sdp_summary(offer)}, answer {_sdp_summary(answer)}"
+        summary = f"offer: {_sdp_summary(offer)}; answer: {_sdp_summary(answer)}"
         self._ingests[target] = (summary, offered, time.monotonic())
         _LOGGER.debug("Session pushed into %s: %s", target, summary)
         return restore(answer)
@@ -392,8 +539,13 @@ class Go2RtcBridge:
         ingest = self._ingests.get(stream or self.stream)
         return (ingest[1], ingest[2]) if ingest is not None else None
 
+    def watch(self, stream: str | None = None) -> SessionWatch:
+        """Watch for the stream's sessions, counting from their answer."""
+        times = self.ingest_times(stream)
+        return SessionWatch(times[1]) if times else SessionWatch()
+
     async def async_video_report(
-        self, stream: str | None = None, watch: _SessionWatch | None = None
+        self, stream: str | None = None, watch: SessionWatch | None = None
     ) -> str:
         """Where a pushed session stands, to explain missing video.
 
@@ -405,7 +557,7 @@ class Go2RtcBridge:
             pushed = "no offer pushed"
         else:
             summary, _, answered = ingest
-            pushed = f"{summary}, answered {time.monotonic() - answered:.1f} s ago"
+            pushed = f"answered {time.monotonic() - answered:.1f} s ago; {summary}"
         try:
             async with asyncio.timeout(REPORT_TIMEOUT):
                 state = _pushed_summary(await self._streams(target))
@@ -417,32 +569,80 @@ class Go2RtcBridge:
 
     @staticmethod
     def _video_flowing(info: dict[str, Any] | None) -> bool:
-        for producer in (info or {}).get("producers") or []:
-            for receiver in producer.get("receivers") or []:
-                codec = receiver.get("codec") or {}
-                if codec.get("codec_type") == "video" and receiver.get("packets"):
-                    return True
-        return False
+        return any(
+            _has_video(producer)
+            for producer in (info or {}).get("producers") or []
+            if isinstance(producer, dict)
+        )
+
+    async def async_newest_video(self, stream: str | None = None) -> bool:
+        """True once the last session pushed into the stream sends video.
+
+        After a renewal the previous session stays listed a few seconds with
+        its packets: only the newest one tells whether video is back.
+        """
+        pushed = _pushed_sessions(await self._streams(stream))
+        return bool(pushed) and _has_video(pushed[-1])
+
+    async def async_viewers_state(self, stream: str | None = None) -> str:
+        """Viewers of the stream and what go2rtc sent them, or why unknown."""
+        try:
+            async with asyncio.timeout(REPORT_TIMEOUT):
+                return _consumers_state(await self._streams(stream))
+        except (Go2RtcError, TimeoutError) as err:
+            return f"unknown ({type(err).__name__})"
+
+    async def async_describe(self) -> dict[str, Any]:
+        """go2rtc and this entry's streams, for the diagnostics (no address)."""
+        described: dict[str, Any] = {"managed_by_home_assistant": self.server.managed}
+        try:
+            async with asyncio.timeout(REPORT_TIMEOUT):
+                info = await self._json(self.server.api("api")) or {}
+                version = str(info.get("version") or "")
+                if re.fullmatch(r"[\w.+-]{1,24}", version):
+                    described["version"] = version
+                described["rtsp"] = isinstance(info.get("rtsp"), dict)
+                streams: dict[str, Any] = {}
+                for label, name in (
+                    ("session", self.stream),
+                    ("relay", self.relay),
+                    ("call", self.call_stream),
+                    ("ring", self.ring_stream),
+                ):
+                    state = await self._streams(name)
+                    streams[label] = state and {
+                        "pushed": _pushed_summary(state),
+                        "viewers": _consumers_state(state),
+                    }
+                described["streams"] = streams
+        except (Go2RtcError, TimeoutError) as err:
+            described["error"] = type(err).__name__
+        return described
 
     async def async_video_flowing(self, stream: str | None = None) -> bool:
         """True once go2rtc receives video from a pushed session."""
         return self._video_flowing(await self._streams(stream))
 
     async def async_wait_video(
-        self, limit: float, interval: float = 0.25, stream: str | None = None
+        self,
+        limit: float,
+        interval: float = 0.25,
+        stream: str | None = None,
+        watch: SessionWatch | None = None,
     ) -> None:
         """Wait until video flows; raise Go2RtcError after ``limit`` seconds.
 
         The error tells what the pushed session did meanwhile: go2rtc forgets
         a session whose connection ended, so it is followed at each poll.
         """
-        times = self.ingest_times(stream)
-        watch = _SessionWatch(times[1]) if times else _SessionWatch()
+        if watch is None:
+            watch = self.watch(stream)
         try:
             async with asyncio.timeout(limit):
                 while True:
+                    polled = time.monotonic()
                     info = await self._streams(stream)
-                    watch.note(info)
+                    watch.note(info, time.monotonic() - polled)
                     if self._video_flowing(info):
                         return
                     await asyncio.sleep(interval)

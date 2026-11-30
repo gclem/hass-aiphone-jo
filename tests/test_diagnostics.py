@@ -80,3 +80,9 @@ async def test_diagnostics_of_paired_monitor(
     assert health["problems"] == []
     assert diagnostics["last_call"] is None
     assert diagnostics["camera_sessions"] == []
+    # Without go2rtc, the cameras are described as unavailable.
+    camera = diagnostics["camera"]
+    assert camera["go2rtc"] is None
+    assert camera["images"] == {} and camera["viewers"] == []
+    assert camera["state"]["activity"] == "idle"
+    assert camera["state"]["unavailable_reason"] == "go2rtc_unavailable"

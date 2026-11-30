@@ -66,4 +66,6 @@ async def async_get_config_entry_diagnostics(
         diagnostics["sessions"] = session_diagnostics(runtime.client.session_history)
         # Session starts of the cameras: what for, step timings, video or not.
         diagnostics["camera_sessions"] = runtime.media.journal
+        # State of the cameras, answers to image requests, live views, go2rtc.
+        diagnostics["camera"] = await runtime.media.async_diagnostics()
     return diagnostics

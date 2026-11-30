@@ -2,6 +2,26 @@
 
 All notable changes to this integration.
 
+## Unreleased
+
+- The diagnostics tell much more about the cameras, to find a problem
+  without several rounds of questions:
+  - each session start (`camera_sessions`, the last 60) now also says what
+    go2rtc saw of it, the network path found, when the image was made, how
+    many times the station renewed it, whether video came back after each
+    renewal, which viewers joined and left, and why and when it was closed;
+  - `camera` describes the current state, what each camera answered to the
+    image requests (new image, last image, none, or given up by Home
+    Assistant after 10 seconds), every live view opened by a browser with
+    what go2rtc sent it, and go2rtc itself (version, streams).
+- "No video received" now describes the offer and the answer (media,
+  directions, codecs, encryption role, candidates by transport, kind and
+  class of address) and the class of the address of the path found
+  ("udp host ipv4 public"), and tells when go2rtc is slow to answer. Still
+  no address nor identifier.
+- With debug logging, each camera session and live view is logged in one
+  line, and every failure is logged, not only the first of its kind.
+
 ## 0.4.19
 
 - "No video received" now also tells what the session did while its video
