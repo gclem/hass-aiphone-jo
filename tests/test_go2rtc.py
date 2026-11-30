@@ -22,6 +22,7 @@ from custom_components.aiphone_jo.go2rtc import (
     Go2RtcBridge,
     Go2RtcError,
     Go2RtcServer,
+    _address_class,
     _pushed_summary,
     _sdp_summary,
     _session_path,
@@ -30,7 +31,14 @@ from custom_components.aiphone_jo.go2rtc import (
 )
 
 from .conftest import until
-from .fake_go2rtc import JANUS_OFFER, JPEG, VIEWER_ANSWER, VIEWER_CANDIDATE, FakeGo2Rtc
+from .fake_go2rtc import (
+    JANUS_OFFER,
+    JPEG,
+    TALK_OFFER,
+    VIEWER_ANSWER,
+    VIEWER_CANDIDATE,
+    FakeGo2Rtc,
+)
 
 
 @pytest.fixture
@@ -161,11 +169,22 @@ async def test_wait_video(bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc) -> None:
         await bridge.async_wait_video(0.3, interval=0.05)
     # The error says how far the session got, without any address.
     message = str(err.value)
-    assert message.startswith("No video received (pushed session: no track; ")
+    assert message.startswith(
+        "No video received (pushed session: no track, 0 bytes received; "
+    )
     # What the session did meanwhile: still there, and its path was found.
-    assert re.search(r"; seen from 0\.\d s, path udp prflx by 0\.\d s; ", message)
-    assert "offer audio+video, 2 candidates, answer " in message
+    assert re.search(
+        r"; seen from 0\.\d s, path udp prflx ipv4 private by 0\.\d s; "
+        r"answered \d\.\d s ago; offer: ",
+        message,
+    ), message
+    # What the offer and the answer held: media, codecs, candidates.
+    assert message.endswith(
+        "offer: audio sendonly PCMU, video sendonly H264, 2 udp host ipv4 private; "
+        "answer: audio recvonly, video recvonly, 1 udp host ipv4 private)"
+    ), message
     assert "198.51.100" not in message
+    assert "192.0.2" not in message
 
 
 async def test_wait_video_session_that_left(
@@ -183,7 +202,7 @@ async def test_wait_video_session_that_left(
     message = str(err.value)
     assert re.search(
         r"\(no pushed session; seen from 0\.\d s to 0\.\d s with no track, "
-        r"path udp prflx by 0\.\d s; offer ",
+        r"0 bytes received, path udp prflx ipv4 private by 0\.\d s; answered ",
         message,
     ), message
     assert "198.51.100" not in message
@@ -209,14 +228,23 @@ async def test_wait_video_session_without_path(
         ({}, None),
         (
             {"protocol": "http+udp", "remote_addr": "198.51.100.1:20000 prflx"},
-            "udp prflx",
+            "udp prflx ipv4 private",
         ),
         (
             {
                 "protocol": "http+tcp",
                 "remote_addr": "198.51.100.1:20000 relay 198.51.100.2:3478",
             },
-            "tcp relay",
+            "tcp relay ipv4 private",
+        ),
+        # The class of the address (family, reach), never the address.
+        (
+            {"protocol": "http+udp", "remote_addr": "[2001:db8::1]:20000 host"},
+            "udp host ipv6 private",
+        ),
+        (
+            {"protocol": "http+udp", "remote_addr": "peer.local:20000 host"},
+            "udp host name",
         ),
         # Never anything else than the known words: no address can slip in.
         ({"protocol": "http+udp", "remote_addr": "198.51.100.1:20000"}, "udp"),
@@ -279,7 +307,7 @@ async def test_reset_forgets_the_pushed_offer(
                     }
                 ]
             },
-            "pushed session: audio 50 packets, video 0 packets",
+            "pushed session: audio 50 packets, video 0 packets, 0 bytes received",
         ),
     ],
 )
@@ -289,11 +317,115 @@ def test_pushed_summary(info: dict | None, expected: str) -> None:
 
 
 def test_sdp_summary() -> None:
-    """Media sections, rejected ones and candidates are counted."""
-    assert _sdp_summary(JANUS_OFFER) == "audio+video, 2 candidates"
+    """Media, codecs, encryption role and candidates, never an address."""
+    assert (
+        _sdp_summary(JANUS_OFFER)
+        == "audio sendonly PCMU, video sendonly H264, 2 udp host ipv4 private"
+    )
     rejected = JANUS_OFFER.replace("m=audio 9 ", "m=audio 0 ")
-    assert _sdp_summary(rejected) == "audio (rejected)+video, 2 candidates"
-    assert _sdp_summary("") == "no media, 0 candidates"
+    assert _sdp_summary(rejected).startswith("audio (rejected) sendonly PCMU, video ")
+    assert _sdp_summary("") == "no media, no candidate"
+    # go2rtc's offer for the talk path: its role, no candidate (trickled).
+    assert _sdp_summary(TALK_OFFER) == (
+        "video recvonly H264 VP8, audio recvonly opus PCMU PCMA, "
+        "audio sendonly opus PCMU PCMA, setup actpass, no candidate"
+    )
+    mixed = "\r\n".join(
+        [
+            "m=video 9 UDP/TLS/RTP/SAVPF 96 97",
+            "a=ice-lite",
+            "a=setup:active",
+            "a=rtpmap:96 H264/90000",
+            "a=rtpmap:97 rtx/90000",
+            "a=rtpmap:98 not a codec name/90000",
+            "a=candidate:1 1 UDP 1 198.51.100.7 1 typ srflx raddr 192.0.2.1 rport 1",
+            "a=candidate:2 1 tcp 1 2001:db8::1 9 typ host tcptype passive",
+            "a=candidate:3 1 udp 1 peer.local 9 typ host",
+            "a=candidate:4 1 udp 1 198.51.100.8 1 typ srflx",
+            "a=candidate:5 1 udp 1 fe80::1 9 typ host",
+            "a=candidate:6 1 udp 1 127.0.0.1 9 typ host",
+            "a=candidate:broken",
+        ]
+    )
+    assert _sdp_summary(mixed) == (
+        "video H264, setup active, ice-lite, 1 tcp host ipv6 private + "
+        "1 udp host ipv4 loopback + 1 udp host ipv6 link-local + 1 udp host name + "
+        "2 udp srflx ipv4 private + 1 unknown"
+    )
+
+
+def test_public_address_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A routable address is told "public" (tests only hold documentation ones)."""
+    routable = SimpleNamespace(
+        is_loopback=False, is_link_local=False, is_global=True, version=4
+    )
+    monkeypatch.setattr(
+        "custom_components.aiphone_jo.go2rtc.ipaddress.ip_address",
+        lambda address: routable,
+    )
+    assert _address_class("198.51.100.1") == "ipv4 public"
+
+
+async def test_watch_reports_a_slow_go2rtc(
+    bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc
+) -> None:
+    """Slow answers of go2rtc are told: the machine may be struggling."""
+    await bridge.async_ensure_stream()
+    await bridge.async_ingest(JANUS_OFFER)
+    info = await bridge._streams()
+    watch = bridge.watch()
+    watch.note(info, took=0.2)
+    assert "slow" not in watch.summary()
+    watch.note(info, took=2.34)
+    assert watch.summary().endswith(", go2rtc slow to answer (up to 2.3 s)")
+    assert watch.as_dict() == {
+        "polls": 2,
+        "slowest_poll_s": 2.34,
+        "seen_s": watch.as_dict()["seen_s"],
+        "path": "udp prflx ipv4 private",
+        "path_s": watch.as_dict()["path_s"],
+    }
+
+
+async def test_newest_video(bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc) -> None:
+    """After a renewal, only the last pushed session tells if video is back."""
+    await bridge.async_ensure_stream()
+    assert not await bridge.async_newest_video()
+    await bridge.async_ingest(JANUS_OFFER)
+    assert await bridge.async_newest_video()
+    go2rtc.video = False
+    assert not await bridge.async_newest_video()
+
+
+async def test_describe(bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc) -> None:
+    """The diagnostics describe go2rtc and the streams, without any address."""
+    await bridge.async_ensure_stream()
+    await bridge.async_ingest(JANUS_OFFER)
+    viewer = await bridge.async_open_viewer(lambda message: None)
+    await until(lambda: go2rtc.viewers_open == 1)
+    assert await bridge.async_viewers_state() == "1 viewer(s): video 25 packets"
+    described = await bridge.async_describe()
+    await viewer.async_close()
+    assert described == {
+        "managed_by_home_assistant": True,
+        "version": "1.9.15",
+        "rtsp": True,
+        "streams": {
+            "session": {
+                "pushed": "pushed session: video 10 packets, 0 bytes received",
+                "viewers": "1 viewer(s): video 25 packets",
+            },
+            "relay": None,
+            "call": None,
+            "ring": None,
+        },
+    }
+    assert "127.0.0.1" not in str(described)
+    await until(lambda: go2rtc.viewers_open == 0)
+    assert await bridge.async_viewers_state() == "no viewer"
+    await go2rtc.stop()
+    assert (await bridge.async_describe())["error"] == "Go2RtcError"
+    assert (await bridge.async_viewers_state()).startswith("unknown (")
 
 
 async def test_frame(bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc) -> None:

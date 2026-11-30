@@ -121,6 +121,8 @@ class FakeGo2Rtc:
     viewer_messages: list[dict[str, Any]] = field(default_factory=list)
     viewer_streams: list[str] = field(default_factory=list)
     viewers_open: int = 0
+    # Viewers connected to each stream, listed as its consumers.
+    stream_viewers: dict[str, int] = field(default_factory=dict)
     viewers_total: int = 0
     ingest_status: int = 201
     frame: bytes = JPEG
@@ -198,7 +200,14 @@ class FakeGo2Rtc:
                     "receivers": receivers,
                 }
             )
-        return web.json_response({"producers": producers})
+        consumers = [
+            {
+                "format_name": "webrtc",
+                "senders": [{"codec": {"codec_type": "video"}, "packets": 25}],
+            }
+            for _ in range(self.stream_viewers.get(name, 0))
+        ]
+        return web.json_response({"producers": producers, "consumers": consumers})
 
     async def _put_streams(self, request: web.Request) -> web.Response:
         name, sources = request.query["name"], request.query.getall("src", [])
@@ -284,9 +293,11 @@ class FakeGo2Rtc:
     async def _ws(self, request: web.Request) -> web.WebSocketResponse:
         socket = web.WebSocketResponse()
         await socket.prepare(request)
-        self.viewer_streams.append(request.query["src"])
+        name = request.query["src"]
+        self.viewer_streams.append(name)
         self.viewers_open += 1
         self.viewers_total += 1
+        self.stream_viewers[name] = self.stream_viewers.get(name, 0) + 1
         try:
             async for message in socket:
                 if message.type is not WSMsgType.TEXT:
@@ -302,4 +313,5 @@ class FakeGo2Rtc:
                     )
         finally:
             self.viewers_open -= 1
+            self.stream_viewers[name] -= 1
         return socket

@@ -209,7 +209,27 @@ async def test_relay_session_through_go2rtc(bridge: Go2RtcBridge) -> None:
         # The report reads go2rtc's real stream description.
         report = await bridge.async_video_report()
         assert report.startswith("pushed session: "), report
-        assert "video " in report and "offer audio+video" in report, report
+        assert "video " in report, report
+        # The offer and the answer, with what go2rtc really answers.
+        assert "; offer: audio sendonly PCMU, video sendonly H264, " in report, report
+        assert re.search(
+            r"; answer: audio recvonly [\w ]+, video recvonly [\w ]+, ", report
+        ), report
+        assert not re.search(r"\d+\.\d+\.\d+\.\d+", report), report
+        assert await bridge.async_newest_video()
+        # go2rtc's real description of itself, of the stream and of a viewer.
+        async with _viewer(bridge) as frames:
+            await _frames_after(frames, 0, 10, count=5)
+            viewers = await bridge.async_viewers_state()
+            described = await bridge.async_describe()
+        assert re.fullmatch(
+            r"1 viewer\(s\): (audio \d+ packets, )?video [1-9]\d* packets", viewers
+        ), viewers
+        assert re.fullmatch(r"[\w.+-]+", described["version"]), described
+        session = described["streams"]["session"]
+        assert session["pushed"].startswith("pushed session: "), described
+        assert session["viewers"].startswith("1 viewer(s): "), described
+        assert not re.search(r"\d+\.\d+\.\d+\.\d+", str(described)), described
         received = await _watch(bridge)
         assert received["video"] > 0
         assert received["audio"] > 0
@@ -238,7 +258,9 @@ async def test_report_of_a_session_that_left(bridge: Go2RtcBridge) -> None:
     message = str(err.value)
     assert "(no pushed session; seen from " in message, message
     assert re.search(
-        r" to \d+\.\d s with .+, path (udp|tcp)( \w+)? by \d+\.\d s; offer ", message
+        r" to \d+\.\d s with .+, path (udp|tcp) \w+ ipv\d [\w-]+ by \d+\.\d s; "
+        r"answered ",
+        message,
     ), message
     # No address of the peer, only its transport and candidate type.
     assert not re.search(r"\d+\.\d+\.\d+\.\d+", message), message
@@ -262,7 +284,9 @@ async def test_report_of_a_session_without_path(bridge: Go2RtcBridge) -> None:
         await bridge.async_wait_video(21)
     message = str(err.value)
     assert "(pushed session: no track" in message, message
-    assert re.search(r"; seen from \d+\.\d s, no path found; offer ", message), message
+    assert re.search(r"; seen from \d+\.\d s, no path found; answered ", message), (
+        message
+    )
 
 
 async def test_next_session_on_same_stream(bridge: Go2RtcBridge) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.aiphone_jo.const import CONF_IMAGE_REFRESH, CONF_STATION, DOMAIN
+from custom_components.aiphone_jo.journal import SESSION_KEYS, VIEWER_KEYS
 from custom_components.aiphone_jo.media import (
     CAMERA_BUSY,
     LIVE_ENDED,
@@ -293,7 +295,7 @@ async def test_session_journal(
     client_holder: ClientHolder,
     go2rtc: FakeGo2Rtc,
 ) -> None:
-    """Each session start is kept with its timings and whether video came.
+    """Each session start is kept with its steps, its outcome and its end.
 
     Problems are reported once per kind of error: the journal still tells
     every session that got no video.
@@ -321,18 +323,10 @@ async def test_session_journal(
     ]
     assert {entry["station_id"] for entry in journal} == {101}
     assert {entry["purpose"] for entry in journal} == {"image"}
+    # Fields come in the order of the steps.
+    for entry in journal:
+        assert list(entry) == [key for key in SESSION_KEYS if key in entry]
     done = journal[0]
-    assert list(done) == [
-        "station_id",
-        "purpose",
-        "started_at",
-        "result",
-        "request_s",
-        "offer_s",
-        "answer_s",
-        "negotiated_s",
-        "video_s",
-    ]
     assert (
         0
         <= done["request_s"]
@@ -340,15 +334,118 @@ async def test_session_journal(
         <= done["answer_s"]
         <= done["negotiated_s"]
         <= done["video_s"]
+        <= done["image_s"]
+        <= done["ended_s"]
     )
+    assert done["path"] == "udp prflx ipv4 private"
+    assert done["polls"] >= 1
+    assert done["negotiations"] == 1
+    assert done["end"] == "released"
     failed = journal[1]
-    assert "video_s" not in failed
+    assert "video_s" not in failed and "image_s" not in failed
     assert failed["failed_s"] >= 0.5
+    assert failed["end"] == "no_video"
     assert failed["detail"].startswith("No video received (pushed session: no track")
     assert "198.51.100" not in failed["detail"]
     busy = journal[3]
-    assert "detail" not in busy and "offer_s" not in busy
+    assert not {"detail", "offer_s", "end", "polls"} & set(busy)
     assert len(camera_entry.runtime_data.health.as_diagnostics()["problems"]) == 2
+
+    # What the camera answered to the image requests, and its last failure.
+    images = (await media.async_diagnostics())["images"]["101"]
+    assert images["requests"] == 4
+    assert (images["fresh"], images["cached"], images["none"]) == (1, 3, 0)
+    assert images["last_error"]["error"] == "StationBusyError: busy"
+    assert images["cached_bytes"] == len(JPEG)
+    assert images["cached_age_s"] >= 31
+    assert "last_image_at" in images
+
+
+async def test_image_request_given_up(
+    hass: HomeAssistant, camera_entry: MockConfigEntry, client_holder: ClientHolder
+) -> None:
+    """An image Home Assistant stopped waiting for is counted apart."""
+    client = _client(client_holder)
+    runtime = camera_entry.runtime_data
+    media = runtime.media
+    station = next(station for station in runtime.stations if station.id == 101)
+    client.gate = asyncio.Event()
+    request = asyncio.ensure_future(media.async_image(station))
+    await until(lambda: len(client.lives) == 1)
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    client.gate.set()
+    await _settle(hass)
+    images = (await media.async_diagnostics())["images"]["101"]
+    assert (images["requests"], images["gave_up"], images["fresh"]) == (1, 1, 0)
+    # The image is still taken, for the next request.
+    assert "last_image_at" in images
+    assert await _image(hass) == JPEG
+
+
+async def test_viewer_journal(
+    hass: HomeAssistant,
+    camera_entry: MockConfigEntry,
+    client_holder: ClientHolder,
+    go2rtc: FakeGo2Rtc,
+    hass_ws_client: Any,
+) -> None:
+    """Live views, renewals and the end of their session are kept."""
+    client = _client(client_holder)
+    media = camera_entry.runtime_data.media
+    ws = await hass_ws_client(hass)
+    subscription = await _offer(ws)
+    await _events(ws, 3)
+    await until(lambda: media._journal.viewers()[0]["result"] == "watching")
+
+    # The station renews the session: video is back in the new one.
+    await client.lives[0].renewed()
+    await until(lambda: len(media.journal[0].get("events", [])) == 3)
+
+    state = (await media.async_diagnostics())["state"]
+    assert state["activity"] == "live_view"
+    assert (state["station"], state["users"], state["viewers"]) == (101, 1, 1)
+    assert state["relay"] is True
+
+    await ws.send_json_auto_id(
+        {"type": "unsubscribe_events", "subscription": subscription}
+    )
+    await ws.receive_json()
+    await until(lambda: client.lives[0].exited.is_set())
+
+    (session,) = media.journal
+    assert session["purpose"] == "live_view"
+    assert session["result"] == "video"
+    assert session["negotiations"] == 2
+    assert session["end"] == "unused"
+    events = [event.split(" s ", 1)[1] for event in session["events"]]
+    assert events[0] == "viewer started (1 watching)"
+    assert events[1] == "renewal 2 negotiated"
+    assert re.fullmatch(r"video back \d+\.\d s after renewal 2", events[2])
+    assert events[3] == "viewer left (0 watching)"
+
+    diagnostics = await media.async_diagnostics()
+    (viewer,) = diagnostics["viewers"]
+    assert list(viewer) == [key for key in VIEWER_KEYS if key in viewer]
+    assert viewer["station_id"] == 101
+    assert viewer["result"] == "left"
+    assert viewer["session"] == "started"
+    assert viewer["sent"] == "1 viewer(s): video 25 packets"
+    assert 0 <= viewer["ready_s"] <= viewer["closed_s"]
+    assert "answered_s" in viewer
+    assert diagnostics["state"]["activity"] == "idle"
+    assert diagnostics["go2rtc"]["version"] == "1.9.15"
+    assert diagnostics["go2rtc"]["managed_by_home_assistant"] is True
+    assert set(diagnostics["go2rtc"]["streams"]) == {"session", "relay", "call", "ring"}
+
+    # A live view the station refuses is kept with what the browser was told.
+    client.live_errors[101] = StationBusyError("busy", mid="24021", rslt=486)
+    await _offer(ws)
+    await _events(ws, 2)
+    refused = media._journal.viewers()[1]
+    assert refused["result"] == "error: station_busy"
+    assert "ready_s" not in refused
 
 
 async def test_busy_station_keeps_its_camera(

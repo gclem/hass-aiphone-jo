@@ -50,7 +50,7 @@ go2rtc, then waits 20 seconds for video. When none comes, the `camera_failed`
 problem says how far the session got, for example:
 
 ```text
-No video received (no pushed session; seen from 1.2 s to 6.4 s with no track, 0 bytes received, path udp prflx by 1.2 s; offer audio+video, 4 candidates, answer audio+video, 8 candidates, answered 21.3 s ago)
+No video received (no pushed session; seen from 0.5 s to 18.1 s with no track, 0 bytes received, path udp host ipv4 public by 0.5 s; answered 21.1 s ago; offer: audio sendonly PCMU, video sendonly H264, setup actpass, 2 udp host ipv4 public; answer: audio recvonly PCMU, video recvonly H264, setup active, 4 udp host ipv4 private)
 ```
 
 The first part is what go2rtc holds when the wait ends:
@@ -61,28 +61,41 @@ The first part is what go2rtc holds when the wait ends:
 - **`no pushed session`:** go2rtc has no session any more. It drops a
   session as soon as its connection ends (closed by the Aiphone relay, lost,
   or failed encryption).
-- **`no offer pushed`** (last part): the session never reached go2rtc.
 
 The second part is what the session did during the wait, in seconds after
 go2rtc answered the offer:
 
 - **`seen from … to …`:** when go2rtc listed the session, and what it had
   received when last seen. Without `to`, it is still there.
-- **`path udp prflx by …`:** go2rtc found a network path to the Aiphone
-  relay: its transport (`udp`, `tcp`) and the kind of address of the relay
-  (`host`, `srflx`, `prflx`, `relay`).
+- **`path udp host ipv4 public by …`:** go2rtc found a network path to the
+  Aiphone relay: its transport (`udp`, `tcp`), the kind of candidate of the
+  relay (`host`, `srflx`, `prflx`, `relay`) and the class of its address
+  (`ipv4` or `ipv6`; `public`, `private`, `link-local` or `loopback`).
 - **`no path found`:** go2rtc never reached the relay: firewall, UDP
   blocked, no usable candidate. go2rtc keeps such a session 30 seconds, so
   it is still listed when the wait ends.
 - **`never seen`:** go2rtc never listed the session.
+- **`go2rtc slow to answer (up to … s)`:** reading the state of the stream
+  took more than a second: go2rtc, or the machine, is struggling.
 
-Only media kinds, counts, transports and kinds of address are reported, never
-addresses.
+The last part is what was negotiated: how long ago go2rtc answered
+(`no offer pushed`: the session never reached go2rtc), then what the relay's
+offer and go2rtc's answer held: each media with its direction and codecs,
+the encryption role (`setup`), and the candidates counted by transport, kind
+and class of address.
 
-The diagnostics also list the last session starts of the cameras
-(`camera_sessions`): the station, what the session was for (`image`,
-`live_view`, `command`), whether video came (`video`, `no_video`, `failed: …`,
-`interrupted`), and how long each step took, in seconds after the start:
+No address nor identifier is reported: only fixed words, codec names, counts
+and durations.
+
+## Camera diagnostics
+
+Problems are reported once per kind of error until an image succeeds. The
+diagnostics keep everything, since the integration started (memory only):
+
+**`camera_sessions`:** the last 60 session starts. For each: the station,
+what it was for (`image`, `live_view`, `command`), the outcome (`video`,
+`no_video`, `negotiated`, `interrupted`, `failed: …`) and its steps, in
+seconds after the start:
 
 | Field | Step |
 | --- | --- |
@@ -90,10 +103,39 @@ The diagnostics also list the last session starts of the cameras
 | `offer_s` | The relay's offer is received |
 | `answer_s` | go2rtc answered it |
 | `negotiated_s` | The station accepted the answer |
+| `seen_s`, `last_seen_s` | go2rtc listed the session (from, and until when if it dropped it) |
+| `path`, `path_s` | Network path found to the relay, and by when |
 | `video_s` | First video packets (or `failed_s`: when the start failed) |
+| `image_s` | The image was made from the video |
+| `polls`, `slowest_poll_s` | Readings of the stream state while waiting, and the slowest one |
+| `negotiations` | Sessions negotiated: more than one when the station renewed it |
+| `end`, `ended_s` | Why and when it was closed |
+| `events` | What happened meanwhile: viewers, renewals, failed images |
 
-A problem is reported once per kind of error until an image succeeds; this
-list tells every session that got no video.
+`end` is `released` (image taken), `unused` (no viewer left), `no_video`,
+`live_ended` (the station ended it, or its renewal gave up),
+`another_station`, `call_started`, `ring_image` or `unload`.
+
+**`camera`:**
+
+- `state`: what the session does now, its users and viewers, the stations
+  resting after a refusal, whether the relay stream is used.
+- `images`: for each station, what its camera answered to the image
+  requests: `fresh` (a new image), `cached` (the last one), `none`, and
+  `gave_up` (Home Assistant stopped waiting after 10 seconds: it shows no
+  image). Also the age of the cached image, when the last one was taken and
+  the last error.
+- `viewers`: the last 40 live views opened by a browser: whether each
+  `started` a session or `joined` one, when it was handed to go2rtc
+  (`ready_s`) and answered (`answered_s`), how it ended (`left`,
+  `left_early`, `stopped: …`, `error: …`) and what go2rtc had sent the
+  viewers of the stream (`sent`). `nothing sent` or `video 0 packets` means
+  the browser was connected but received no video.
+- `go2rtc`: its version, whether Home Assistant runs it, and the state of
+  the streams of this integration.
+
+The same records are written to the debug log, one line each ("Camera
+session", "Camera viewer"), with every failure that was not reported again.
 
 ## Monitoring sessions left open
 
