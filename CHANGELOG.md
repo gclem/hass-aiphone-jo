@@ -2,7 +2,7 @@
 
 All notable changes to this integration.
 
-## Unreleased
+## 0.4.21
 
 - The camera journal is stored privately and survives a restart of Home
   Assistant: diagnostics downloaded after a restart still explain what
