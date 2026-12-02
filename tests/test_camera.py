@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -30,7 +31,13 @@ from custom_components.aiphone_jo.media import (
 )
 from custom_components.aiphone_jo.vendor.aiphone_jo import (
     AiphoneJoError,
+    MessageEvent,
     Output,
+    SessionEndedBy,
+    SessionEndedEvent,
+    SessionRecord,
+    SessionRecordEvent,
+    SessionStatus,
     StationBusyError,
 )
 
@@ -361,6 +368,121 @@ async def test_session_journal(
     assert "last_image_at" in images
 
 
+# Fictitious session identifier: the station's client id, then the time.
+CID = "EXAMPLECLIENT0000000000_20260101120000000000"
+
+
+def _record(
+    status: SessionStatus, station: int = 101, detail: str = "", cid: str = CID
+) -> Any:
+    at = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    return SessionRecordEvent(
+        SessionRecord(cid, station, 5, status, at, at, "EXAMPLECOR", detail)
+    )
+
+
+def _message(mid: str, rslt: int | None = None, **fields: Any) -> MessageEvent:
+    head: dict[str, Any] = {"MID": mid, "CID": CID, "CLIID": "EXAMPLECLIENT"}
+    if rslt is not None:
+        head["RSLT"] = rslt
+    return MessageEvent("example/topic", {"HEADER": head, "BODY": fields})
+
+
+async def test_session_signalling_journal(
+    hass: HomeAssistant,
+    camera_entry: MockConfigEntry,
+    client_holder: ClientHolder,
+    go2rtc: FakeGo2Rtc,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The cloud's signalling of a session is kept, without identifiers.
+
+    A failed session is logged as a warning every time, with its record.
+    """
+    client = _client(client_holder)
+    media = camera_entry.runtime_data.media
+    client.gate = asyncio.Event()
+    go2rtc.video = False
+    request = asyncio.ensure_future(_image(hass))
+    await until(lambda: len(client.lives) == 1)
+    # The library reports the session of this start, then its messages.
+    client.emit(_record(SessionStatus.STARTING))
+    client.emit(_message("24021", 200))
+    client.emit(_record(SessionStatus.ACTIVE))
+    # Another session's message, and one of another station: ignored.
+    client.emit(_record(SessionStatus.STARTING, station=102, cid="EXAMPLEOTHER_2"))
+    other = _message("24021", 200)
+    other.message["HEADER"]["CID"] = "EXAMPLEOTHER_1"
+    client.emit(other)
+    client.gate.set()
+    caplog.set_level(logging.WARNING)
+    with pytest.raises(HomeAssistantError):
+        await request
+    client.emit(_message("23003", REASON=16))
+    client.emit(SessionEndedEvent(CID, SessionEndedBy.STATION))
+    client.emit(_record(SessionStatus.CLOSED, detail="leave 200, disconnect 200"))
+
+    (session,) = media.journal
+    assert session["cloud_connected"] is True
+    # No message of the cloud was received before this first session.
+    assert "cloud_rx_age_s" not in session
+    assert "idle_s" not in session
+    signals = [signal.split(" s ", 1)[1] for signal in session["signals"]]
+    assert signals == [
+        "session starting",
+        "rx 24021 MONITOR_REP RSLT 200",
+        "session active",
+        "rx 23003 DISCONNECT_REQ REASON 16",
+        "ended by station",
+        "session closed: leave 200, disconnect 200",
+    ]
+    assert session["timeline"][0].endswith("udp prflx ipv4 private, no track")
+    dumped = str(media.journal)
+    assert "EXAMPLE" not in dumped and "example/topic" not in dumped
+    failures = [r for r in caplog.records if "Camera session failed" in r.getMessage()]
+    assert len(failures) == 1
+    assert "'result': 'no_video'" in failures[0].getMessage()
+
+    # The next session tells how long the cameras were idle, and how long
+    # ago the cloud last sent a message.
+    go2rtc.video = True
+    await _image(hass)
+    assert media.journal[1]["idle_s"] >= 0
+    assert media.journal[1]["cloud_rx_age_s"] >= 0
+
+
+async def test_journal_survives_restart(
+    hass: HomeAssistant,
+    camera_entry: MockConfigEntry,
+    hass_storage: dict[str, Any],
+) -> None:
+    """Sessions, image requests and warnings are kept across a restart."""
+    await _image(hass)
+    logging.getLogger("homeassistant.components.go2rtc.server").warning(
+        "15:11:30 WRN [webrtc] ICE failed for 192.0.2.7:5000 user@example.invalid"
+    )
+    logging.getLogger("homeassistant.components.go2rtc.server").info("ignored")
+    assert await hass.config_entries.async_unload(camera_entry.entry_id)
+    await hass.async_block_till_done()
+    stored = hass_storage[f"{DOMAIN}.{camera_entry.entry_id}.camera_journal"]["data"]
+    assert [session["result"] for session in stored["sessions"]] == ["video"]
+    assert stored["image_requests"][0]["answer"] == "fresh"
+    (line,) = [line for line in stored["log"] if "ICE" in line["message"]]
+    assert line["message"] == ("15:11:30 WRN [webrtc] ICE failed for [address] [email]")
+    assert line["level"] == "WARNING"
+
+    # Captured no more once unloaded.
+    logging.getLogger("homeassistant.components.go2rtc.server").warning("after")
+    assert await hass.config_entries.async_setup(camera_entry.entry_id)
+    await hass.async_block_till_done()
+    diagnostics = await camera_entry.runtime_data.media.async_diagnostics()
+    (session,) = camera_entry.runtime_data.media.journal
+    assert session["before_restart"] is True
+    assert diagnostics["image_requests"][0]["before_restart"] is True
+    assert not [line for line in diagnostics["log"] if line["message"] == "after"]
+    assert any("ICE failed" in line["message"] for line in diagnostics["log"])
+
+
 async def test_image_request_given_up(
     hass: HomeAssistant, camera_entry: MockConfigEntry, client_holder: ClientHolder
 ) -> None:
@@ -377,8 +499,13 @@ async def test_image_request_given_up(
         await request
     client.gate.set()
     await _settle(hass)
-    images = (await media.async_diagnostics())["images"]["101"]
+    diagnostics = await media.async_diagnostics()
+    images = diagnostics["images"]["101"]
     assert (images["requests"], images["gave_up"], images["fresh"]) == (1, 1, 0)
+    (request,) = diagnostics["image_requests"]
+    assert request["answer"] == "gave_up"
+    assert request["station_id"] == 101
+    assert request["took_s"] >= 0
     # The image is still taken, for the next request.
     assert "last_image_at" in images
     assert await _image(hass) == JPEG

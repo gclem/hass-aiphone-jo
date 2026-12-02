@@ -25,6 +25,7 @@ from .api import (
 from .const import CONF_CREDENTIALS, CONF_STATIONS, DOMAIN, RING_TIMEOUT
 from .coordinator import AiphoneJoRuntime
 from .health import async_delete_issues, async_entry_device
+from .journal import async_remove_journal_store
 from .media import ISSUES
 from .names import async_get_station_namer
 from .notify import async_notify_manual_removal
@@ -120,6 +121,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AiphoneJoConfigEntry) ->
     entry.async_on_unload(remove_sessions_listener)
     entry.runtime_data = runtime
     runtime.health.async_start()
+    await runtime.media.async_start_journal()
     await runtime.snapshots.async_load()
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -148,6 +150,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     async_delete_issues(hass, entry.entry_id)
     await async_remove_store(hass, entry.entry_id)
     await async_remove_sessions_store(hass, entry.entry_id)
+    await async_remove_journal_store(hass, entry.entry_id)
     removed = False
     try:
         credentials = credentials_from_storage(

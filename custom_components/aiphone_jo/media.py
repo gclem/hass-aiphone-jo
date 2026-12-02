@@ -56,12 +56,32 @@ from .journal import (
     ViewerEntry,
 )
 from .talk import SendOffer, TalkPath, TalkServer
-from .vendor.aiphone_jo import AiphoneJoError, ResponseTimeoutError, StationBusyError
+from .vendor.aiphone_jo import (
+    AiphoneEvent,
+    AiphoneJoError,
+    MessageEvent,
+    ResponseTimeoutError,
+    SessionEndedEvent,
+    SessionRecordEvent,
+    SessionStatus,
+    StationBusyError,
+)
+from .vendor.aiphone_jo.const import Mid
+from .vendor.aiphone_jo.frames import body, header
 
 if TYPE_CHECKING:
     from .coordinator import AiphoneJoRuntime
 
 _LOGGER = logging.getLogger(__name__)
+
+# Names of the signalling messages, for the journal ("24021 MONITOR_REP").
+MID_NAMES = {
+    value: name
+    for name, value in vars(Mid).items()
+    if name.isupper() and isinstance(value, str)
+}
+# Session identifiers followed in the signalling, at most.
+FOLLOWED_SESSIONS = 20
 
 VIDEO_TIMEOUT = 20.0
 # Seconds an image of the live view waits for video: when the station renews
@@ -204,7 +224,13 @@ class CameraMedia:
         self._opening: set[str] = set()
         self._left_early: set[str] = set()
         # What the cameras did, for the diagnostics (see the journal module).
-        self._journal = CameraJournal()
+        self._journal = CameraJournal(hass, entry.entry_id)
+        # Session being started, whose signalling is followed from its start;
+        # signalling sessions (CID) followed, with their journal entry.
+        self._starting_entry: SessionEntry | None = None
+        self._followed: dict[str, SessionEntry] = {}
+        # When the last message of the Aiphone cloud was received (monotonic).
+        self._last_rx: float | None = None
         # Journal entries of the running session and of its viewers.
         self._entry: SessionEntry | None = None
         self._viewer_entries: dict[str, ViewerEntry] = {}
@@ -283,6 +309,60 @@ class CameraMedia:
         """Last session starts, for the diagnostics (no identifier, no address)."""
         return self._journal.sessions()
 
+    async def async_start_journal(self) -> None:
+        """Restore the journal kept before the restart, and start keeping it."""
+        await self._journal.async_load()
+        self._journal.start_capture()
+
+    @callback
+    def async_handle_event(self, event: AiphoneEvent) -> None:
+        """Follow the signalling of the camera sessions, for the journal.
+
+        Only the message ids, their result and who ended a session are kept:
+        never the session identifiers nor the content of the messages.
+        """
+        if isinstance(event, MessageEvent):
+            self._last_rx = time.monotonic()
+            head = header(event.message)
+            cid = head.get("CID")
+            if isinstance(cid, str) and (entry := self._followed.get(cid)):
+                mid = str(head.get("MID"))
+                text = f"rx {mid} {MID_NAMES.get(mid, 'unknown')}"
+                if (rslt := head.get("RSLT")) is not None:
+                    text += f" RSLT {rslt}"
+                reason = body(event.message).get("REASON")
+                if isinstance(reason, int):
+                    text += f" REASON {reason}"
+                entry.signal(text)
+        elif isinstance(event, SessionRecordEvent):
+            record = event.record
+            entry = self._followed.get(record.cid)
+            if entry is None and record.status is SessionStatus.STARTING:
+                entry = self._session_for(record.term_id)
+                if entry is not None:
+                    self._follow(record.cid, entry)
+            if entry is not None:
+                text = f"session {record.status.value}"
+                if record.detail:
+                    text += f": {record.detail}"
+                entry.signal(text)
+        elif isinstance(event, SessionEndedEvent) and (
+            entry := self._followed.get(event.cid)
+        ):
+            entry.signal(f"ended by {event.by.value}")
+
+    def _session_for(self, station_id: int) -> SessionEntry | None:
+        """Journal entry of the session being started or renewed on the station."""
+        for entry in (self._starting_entry, self._entry):
+            if entry is not None and entry.data["station_id"] == station_id:
+                return entry
+        return None
+
+    def _follow(self, cid: str, entry: SessionEntry) -> None:
+        self._followed[cid] = entry
+        while len(self._followed) > FOLLOWED_SESSIONS:
+            del self._followed[next(iter(self._followed))]
+
     async def async_diagnostics(self) -> dict[str, Any]:
         """State of the cameras, their images, viewers and go2rtc streams."""
         now = time.monotonic()
@@ -293,6 +373,7 @@ class CameraMedia:
                 cached_age_s=round(now - taken), cached_bytes=len(image)
             )
         bridge = self._bridge
+        rx_age = None if self._last_rx is None else round(now - self._last_rx)
         return {
             "state": {
                 "activity": activity.value,
@@ -314,9 +395,13 @@ class CameraMedia:
                 ),
                 "relay": self._continuous,
                 "refresh_interval": self.refresh_interval,
+                "cloud_connected": self._runtime.connected,
+                "cloud_rx_age_s": rx_age,
             },
             "images": images,
+            "image_requests": self._journal.image_requests(),
             "viewers": self._journal.viewers(),
+            "log": self._journal.log(),
             "go2rtc": await bridge.async_describe() if bridge is not None else None,
         }
 
@@ -435,6 +520,10 @@ class CameraMedia:
         elif wait_video:
             purpose = "image"
         entry = self._journal.session(station.id, purpose)
+        # The state of the cloud connection when the session starts.
+        entry.update(cloud_connected=self._runtime.connected)
+        if self._last_rx is not None:
+            entry.update(cloud_rx_age_s=round(time.monotonic() - self._last_rx, 1))
         bridge = self._bridge
         assert bridge is not None
         watch = bridge.watch()
@@ -472,6 +561,10 @@ class CameraMedia:
         if watch.polls:
             fields.update(watch.as_dict())
         entry.result(result, **fields)
+        if result.startswith(("no_video", "failed")):
+            # Every failure, with all its record: problems are reported once
+            # per kind, the log keeps each one.
+            _LOGGER.warning("Camera session failed: %s", entry.as_dict())
 
     async def _async_start_session(
         self,
@@ -514,12 +607,14 @@ class CameraMedia:
             # While the station answers, this start is never interrupted: a
             # session it starts anyway would keep the station busy.
             self._starting = (station.id, viewer)
+            self._starting_entry = entry
             self.async_notify()
             entry.mark("request_s")
             try:
                 await live.__aenter__()
             finally:
                 self._starting = None
+                self._starting_entry = None
         entry.mark("negotiated_s")
         self._live = live
         self._live_station = station.id
@@ -725,6 +820,8 @@ class CameraMedia:
         server, self._talk_server = self._talk_server, None
         if server is not None:
             await server.async_stop()
+        self._journal.stop_capture()
+        await self._journal.async_flush()
 
     # ------------------------------------------------------------- calls
 
@@ -899,11 +996,14 @@ class CameraMedia:
         refresh serves the next request, and a camera without any image waits
         for the refresh, which still completes if Home Assistant gives up.
         """
+        requested = time.monotonic()
         if not self.available or self._bridge is None:
-            return self._answer_image(station.id, self.cached_image(station.id))
+            return self._answer_image(
+                station.id, self.cached_image(station.id), requested
+            )
         cached = self.cached_image(station.id)
         if cached is not None and self._keep(station.id):
-            return self._answer_image(station.id, cached)
+            return self._answer_image(station.id, cached, requested)
         task = self._refreshes.get(station.id)
         if task is None or task.done():
             task = self._runtime.entry.async_create_background_task(
@@ -911,31 +1011,40 @@ class CameraMedia:
             )
             self._refreshes[station.id] = task
         if cached is not None and not self.live_on(station.id):
-            return self._answer_image(station.id, cached)
+            return self._answer_image(station.id, cached, requested)
         try:
             image = await asyncio.shield(task)
         except asyncio.CancelledError:
             current = asyncio.current_task()
             if task.cancelled() and not (current and current.cancelling()):
                 # Interrupted by a live view of another station.
-                return self._answer_image(station.id, self.cached_image(station.id))
+                return self._answer_image(
+                    station.id, self.cached_image(station.id), requested
+                )
             # Home Assistant stopped waiting (10 seconds): it shows no image.
-            self._journal.image(station.id, IMAGE_GAVE_UP)
+            self._journal.image(station.id, IMAGE_GAVE_UP, time.monotonic() - requested)
             raise
         return self._answer_image(
-            station.id, image, fresh=image is not None and image is not cached
+            station.id,
+            image,
+            requested,
+            fresh=image is not None and image is not cached,
         )
 
     def _answer_image(
-        self, station_id: int, image: bytes | None, fresh: bool = False
+        self,
+        station_id: int,
+        image: bytes | None,
+        requested: float,
+        fresh: bool = False,
     ) -> bytes | None:
-        """Count what the camera answers to an image request."""
+        """Record what the camera answers to an image request, and how fast."""
         answer = IMAGE_CACHED
         if image is None:
             answer = IMAGE_NONE
         elif fresh:
             answer = IMAGE_FRESH
-        self._journal.image(station_id, answer)
+        self._journal.image(station_id, answer, time.monotonic() - requested)
         return image
 
     def _interrupt_refreshes(self, keep: int) -> None:

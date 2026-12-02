@@ -77,6 +77,9 @@ go2rtc answered the offer:
 - **`never seen`:** go2rtc never listed the session.
 - **`go2rtc slow to answer (up to … s)`:** reading the state of the stream
   took more than a second: go2rtc, or the machine, is struggling.
+- **`Home Assistant busy (woke up … s late)`:** the wait loop woke up late:
+  Home Assistant's event loop was busy (another integration, a slow
+  machine).
 
 The last part is what was negotiated: how long ago go2rtc answered
 (`no offer pushed`: the session never reached go2rtc), then what the relay's
@@ -90,7 +93,9 @@ and durations.
 ## Camera diagnostics
 
 Problems are reported once per kind of error until an image succeeds. The
-diagnostics keep everything, since the integration started (memory only):
+diagnostics keep everything, so that one diagnostics file explains a
+problem. The journal is stored privately and survives a restart of Home
+Assistant: records from before the last restart are marked `before_restart`.
 
 **`camera_sessions`:** the last 60 session starts. For each: the station,
 what it was for (`image`, `live_view`, `command`), the outcome (`video`,
@@ -99,6 +104,8 @@ seconds after the start:
 
 | Field | Step |
 | --- | --- |
+| `idle_s` | Seconds since the previous session ended |
+| `cloud_connected`, `cloud_rx_age_s` | The cloud connection at the start, and how long ago it last sent a message |
 | `request_s` | The stream is ready, the station is asked for a session |
 | `offer_s` | The relay's offer is received |
 | `answer_s` | go2rtc answered it |
@@ -108,6 +115,9 @@ seconds after the start:
 | `video_s` | First video packets (or `failed_s`: when the start failed) |
 | `image_s` | The image was made from the video |
 | `polls`, `slowest_poll_s` | Readings of the stream state while waiting, and the slowest one |
+| `loop_lag_s` | How late Home Assistant's event loop woke up the wait, at worst |
+| `timeline` | Each change of go2rtc's state of the session while video was awaited |
+| `signals` | The Aiphone cloud's signalling for the session: message ids, results, who ended it |
 | `negotiations` | Sessions negotiated: more than one when the station renewed it |
 | `end`, `ended_s` | Why and when it was closed |
 | `events` | What happened meanwhile: viewers, renewals, failed images |
@@ -131,11 +141,18 @@ seconds after the start:
   `left_early`, `stopped: …`, `error: …`) and what go2rtc had sent the
   viewers of the stream (`sent`). `nothing sent` or `video 0 packets` means
   the browser was connected but received no video.
+- `image_requests`: the last 80 image requests, with the station, the
+  answer and how long it took.
 - `go2rtc`: its version, whether Home Assistant runs it, and the state of
   the streams of this integration.
+- `log`: the last 80 warnings and errors of this integration and of Home
+  Assistant's go2rtc (which logs those of the go2rtc process), with
+  addresses, e-mails, URLs and long identifiers masked.
 
-The same records are written to the debug log, one line each ("Camera
-session", "Camera viewer"), with every failure that was not reported again.
+Every failed session is also logged as a warning with its whole record
+("Camera session failed"), even when the problem is not reported again.
+With debug logging, each session, live view and signalling message is logged
+too.
 
 ## Monitoring sessions left open
 

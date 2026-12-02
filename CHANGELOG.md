@@ -2,6 +2,22 @@
 
 All notable changes to this integration.
 
+## Unreleased
+
+- The camera journal is stored privately and survives a restart of Home
+  Assistant: diagnostics downloaded after a restart still explain what
+  happened before it.
+- Each camera session also keeps the signalling of the Aiphone cloud for it
+  (message ids, results, who ended it, never an identifier), each change of
+  go2rtc's state while its video was awaited, the time since the previous
+  session, the state of the cloud connection, and whether Home Assistant's
+  event loop was late.
+- The diagnostics list the last 80 image requests with their answer and
+  duration, and the last 80 warnings of this integration and of Home
+  Assistant's go2rtc, with addresses and identifiers masked.
+- Every failed camera session is logged as a warning with its whole record,
+  not only the first failure of its kind.
+
 ## 0.4.20
 
 - The diagnostics tell much more about the cameras, to find a problem

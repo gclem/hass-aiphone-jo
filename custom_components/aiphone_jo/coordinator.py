@@ -157,6 +157,7 @@ class AiphoneJoRuntime:
                 self.ringing = False
                 async_dispatcher_send(self.hass, signal_update(entry_id))
         self.calls.async_handle_event(event)
+        self.media.async_handle_event(event)
 
     @property
     def ringing_station_id(self) -> int | None:

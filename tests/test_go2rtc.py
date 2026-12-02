@@ -378,13 +378,52 @@ async def test_watch_reports_a_slow_go2rtc(
     assert "slow" not in watch.summary()
     watch.note(info, took=2.34)
     assert watch.summary().endswith(", go2rtc slow to answer (up to 2.3 s)")
-    assert watch.as_dict() == {
+    # A sleep that woke up late: Home Assistant itself is busy.
+    watch.slept(0.25, 0.3)
+    assert "busy" not in watch.summary()
+    watch.slept(0.25, 1.5)
+    assert watch.summary().endswith(", Home Assistant busy (woke up 1.2 s late)")
+    data = watch.as_dict()
+    assert data == {
         "polls": 2,
         "slowest_poll_s": 2.34,
-        "seen_s": watch.as_dict()["seen_s"],
+        "loop_lag_s": 1.25,
+        # The same state twice is kept once.
+        "timeline": [data["timeline"][0]],
+        "seen_s": data["seen_s"],
         "path": "udp prflx ipv4 private",
-        "path_s": watch.as_dict()["path_s"],
+        "path_s": data["path_s"],
     }
+    assert re.fullmatch(r"0\.\d s udp prflx ipv4 private, video", data["timeline"][0])
+
+
+async def test_watch_timeline(bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc) -> None:
+    """Each change of the stream state is kept with its time, nothing else."""
+    await bridge.async_ensure_stream()
+    watch = bridge.watch()
+    watch.note(await bridge._streams())
+    await bridge.async_ingest(JANUS_OFFER)
+    go2rtc.video = False
+    go2rtc.pushed_protocol, go2rtc.pushed_remote = "http", ""
+    watch.note(await bridge._streams())
+    go2rtc.pushed_protocol, go2rtc.pushed_remote = "http+udp", "192.0.2.1:9 host"
+    watch.note(await bridge._streams())
+    watch.note(await bridge._streams())
+    go2rtc.pushed.discard(bridge.stream)
+    watch.note(await bridge._streams())
+    watch.note(None)
+    steps = [step.split(" s ", 1)[1] for step in watch.as_dict()["timeline"]]
+    assert steps == [
+        "no pushed session",
+        "no path, no track",
+        "udp host ipv4 private, no track",
+        "no pushed session",
+        "stream missing",
+    ]
+    for _ in range(30):
+        watch.note(None)
+        watch.note(await bridge._streams())
+    assert len(watch.as_dict()["timeline"]) == 20
 
 
 async def test_newest_video(bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc) -> None:

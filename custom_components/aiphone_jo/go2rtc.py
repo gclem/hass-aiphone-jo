@@ -76,6 +76,11 @@ SDP_CODECS = 4
 # A poll of the stream state slower than this is worth telling: go2rtc, or
 # the machine, is struggling.
 SLOW_POLL = 1.0
+# A sleep that wakes up this much later than asked is worth telling: Home
+# Assistant's event loop is busy (another integration, a slow machine).
+LOOP_LAG = 0.5
+# Changes of the stream state kept while video is awaited.
+TIMELINE = 20
 
 
 class Go2RtcError(Exception):
@@ -285,6 +290,9 @@ class SessionWatch:
     path_at: float | None = None
     polls: int = 0
     slowest: float = 0.0
+    lag: float = 0.0
+    timeline: list[str] = field(default_factory=list)
+    _last_step: str | None = None
 
     def note(self, info: dict[str, Any] | None, took: float = 0.0) -> None:
         """Record the state of the stream at one poll, and how long it took."""
@@ -292,9 +300,10 @@ class SessionWatch:
         self.slowest = max(self.slowest, took)
         pushed = _pushed_sessions(info)
         self.present = bool(pushed)
+        now = time.monotonic() - self.origin
+        self._step(now, info, pushed)
         if not pushed:
             return
-        now = time.monotonic() - self.origin
         if self.first is None:
             self.first = now
         self.last = now
@@ -304,6 +313,39 @@ class SessionWatch:
                 if path := _session_path(producer):
                     self.path, self.path_at = path, now
                     break
+
+    def _step(
+        self, now: float, info: dict[str, Any] | None, pushed: list[dict[str, Any]]
+    ) -> None:
+        """Keep each change of the stream state, with its time."""
+        if info is None:
+            step = "stream missing"
+        elif not pushed:
+            step = "no pushed session"
+        else:
+            paths = [_session_path(producer) or "no path" for producer in pushed]
+            tracks = [
+                ", ".join(
+                    f"{(receiver.get('codec') or {}).get('codec_type') or 'unknown'}"
+                    f"{'' if receiver.get('packets') else ' empty'}"
+                    for receiver in producer.get("receivers") or []
+                    if isinstance(receiver, dict)
+                )
+                or "no track"
+                for producer in pushed
+            ]
+            step = "; ".join(
+                f"{path}, {track}" for path, track in zip(paths, tracks, strict=True)
+            )
+            if len(pushed) > 1:
+                step = f"{len(pushed)} sessions: {step}"
+        if step != self._last_step and len(self.timeline) < TIMELINE:
+            self.timeline.append(f"{now:.1f} s {step}")
+        self._last_step = step
+
+    def slept(self, asked: float, took: float) -> None:
+        """Record how late a sleep of the wait loop woke up."""
+        self.lag = max(self.lag, took - asked)
 
     def summary(self) -> str:
         """Timeline of the sessions, without any address."""
@@ -319,6 +361,8 @@ class SessionWatch:
                 seen += f", path {self.path} by {self.path_at:.1f} s"
         if self.slowest > SLOW_POLL:
             seen += f", go2rtc slow to answer (up to {self.slowest:.1f} s)"
+        if self.lag > LOOP_LAG:
+            seen += f", Home Assistant busy (woke up {self.lag:.1f} s late)"
         return seen
 
     def as_dict(self) -> dict[str, Any]:
@@ -326,6 +370,8 @@ class SessionWatch:
         data: dict[str, Any] = {
             "polls": self.polls,
             "slowest_poll_s": round(self.slowest, 2),
+            "loop_lag_s": round(self.lag, 2),
+            "timeline": list(self.timeline),
         }
         if self.first is not None and self.last is not None:
             data["seen_s"] = round(self.first, 1)
@@ -645,7 +691,9 @@ class Go2RtcBridge:
                     watch.note(info, time.monotonic() - polled)
                     if self._video_flowing(info):
                         return
+                    slept = time.monotonic()
                     await asyncio.sleep(interval)
+                    watch.slept(interval, time.monotonic() - slept)
         except TimeoutError as err:
             report = await self.async_video_report(stream, watch)
             raise Go2RtcError(f"No video received ({report})") from err
