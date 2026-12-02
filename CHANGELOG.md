@@ -2,7 +2,7 @@
 
 All notable changes to this integration.
 
-## Unreleased
+## 0.4.20
 
 - The diagnostics tell much more about the cameras, to find a problem
   without several rounds of questions:
