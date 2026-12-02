@@ -346,9 +346,10 @@ class CameraMedia:
                 if record.detail:
                     text += f": {record.detail}"
                 entry.signal(text)
-        elif isinstance(event, SessionEndedEvent):
-            if entry := self._followed.get(event.cid):
-                entry.signal(f"ended by {event.by.value}")
+        elif isinstance(event, SessionEndedEvent) and (
+            entry := self._followed.get(event.cid)
+        ):
+            entry.signal(f"ended by {event.by.value}")
 
     def _session_for(self, station_id: int) -> SessionEntry | None:
         """Journal entry of the session being started or renewed on the station."""
