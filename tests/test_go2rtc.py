@@ -393,8 +393,31 @@ async def test_watch_reports_a_slow_go2rtc(
         "seen_s": data["seen_s"],
         "path": "udp prflx ipv4 private",
         "path_s": data["path_s"],
+        # The video track reached go2rtc: media came.
+        "media_s": data["path_s"],
     }
+    assert watch.media
     assert re.fullmatch(r"0\.\d s udp prflx ipv4 private, video", data["timeline"][0])
+
+
+async def test_watch_media(bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc) -> None:
+    """Media is any track or byte received: a session without both got nothing."""
+    await bridge.async_ensure_stream()
+    await bridge.async_ingest(JANUS_OFFER)
+    go2rtc.video = False
+    watch = bridge.watch()
+    watch.note(await bridge._streams())
+    assert not watch.media
+    assert "media_s" not in watch.as_dict()
+    # Audio only, then bytes without any track: media both times.
+    for producer in (
+        {"receivers": [{"codec": {"codec_type": "audio"}, "packets": 3}]},
+        {"receivers": [], "bytes_recv": 120},
+    ):
+        watch = bridge.watch()
+        watch.note({"producers": [{"format_name": "webrtc", **producer}]})
+        assert watch.media
+        assert watch.as_dict()["media_s"] >= 0
 
 
 async def test_watch_timeline(bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc) -> None:

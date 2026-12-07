@@ -46,6 +46,7 @@ from .go2rtc import (
     async_get_server,
 )
 from .health import PROBLEM_CAMERA_FAILED
+from .image_cache import ImageCache
 from .journal import (
     IMAGE_CACHED,
     IMAGE_FRESH,
@@ -84,17 +85,31 @@ MID_NAMES = {
 FOLLOWED_SESSIONS = 20
 
 VIDEO_TIMEOUT = 20.0
+# Seconds a new session gets for its first media. When the station's video
+# comes, the first packets reach go2rtc 1 to 4 seconds after its answer; a
+# session that received nothing by then never does (the relay sends nothing
+# through it, while the Aiphone cloud keeps it open): it is closed and a new
+# one started, once, which then works.
+MEDIA_WAIT = 6.0
+SESSION_ATTEMPTS = 2
 # Seconds an image of the live view waits for video: when the station renews
 # its session, the live stream restarts and briefly carries no video.
 LIVE_IMAGE_WAIT = 8.0
 # Seconds a camera without any image yet (after a restart) waits for the
 # session used by another station, instead of returning no image at all.
 FIRST_IMAGE_WAIT = 15.0
+# Seconds a camera that has an image waits for a new one (live view of its
+# station) before answering with the last one: Home Assistant gives up on an
+# image after 10 seconds, and then shows none at all.
+CACHED_IMAGE_WAIT = 8.0
 FIRST_IMAGE_POLL = 0.5
 SESSION_POLL = 1.0
 # Seconds the live session is kept after the last viewer left, so a viewer that
 # reconnects (dashboard reload, dialog reopened) does not open a new session.
 VIEWER_GRACE = 5.0
+# Seconds between two reads of what go2rtc sends the viewers, for the journal:
+# by the time a browser's close reaches Home Assistant, go2rtc often dropped it.
+VIEWER_POLL = 5.0
 ISSUE_GO2RTC_UNAVAILABLE = "go2rtc_unavailable"
 ISSUE_VIDEO_UNSUPPORTED = "video_unsupported"
 ISSUES = (ISSUE_GO2RTC_UNAVAILABLE, ISSUE_VIDEO_UNSUPPORTED)
@@ -161,6 +176,10 @@ LIVE_BUSY_DELAY = 3.0
 COMMAND_HOLD = 40.0
 
 
+class NoMediaError(Go2RtcError):
+    """Nothing at all reached go2rtc from the session: worth another one."""
+
+
 class CameraActivity(StrEnum):
     """What the shared monitoring session is doing, for the users."""
 
@@ -180,8 +199,9 @@ class CameraMedia:
         self._hass = hass
         self._runtime = runtime
         entry = runtime.entry
-        # Last image of each station, and when it was taken (monotonic).
-        self._images: dict[int, tuple[bytes, float]] = {}
+        # Last image of each station, and when it was taken (monotonic), kept
+        # across restarts.
+        self._images = ImageCache(hass, entry.entry_id)
         self._logged_error: str | None = None
         server = async_get_server(hass, dict(entry.options))
         self._bridge = (
@@ -234,6 +254,7 @@ class CameraMedia:
         # Journal entries of the running session and of its viewers.
         self._entry: SessionEntry | None = None
         self._viewer_entries: dict[str, ViewerEntry] = {}
+        self._viewer_follows: dict[str, asyncio.Task[None]] = {}
         # Renewal whose video is awaited: when it was negotiated, its number.
         self._renewal: tuple[float, int] | None = None
 
@@ -310,8 +331,9 @@ class CameraMedia:
         return self._journal.sessions()
 
     async def async_start_journal(self) -> None:
-        """Restore the journal kept before the restart, and start keeping it."""
+        """Restore the journal and the images kept before the restart."""
         await self._journal.async_load()
+        await self._images.async_load()
         self._journal.start_capture()
 
     @callback
@@ -370,7 +392,9 @@ class CameraMedia:
         images = self._journal.images()
         for station_id, (image, taken) in self._images.items():
             images.setdefault(str(station_id), {}).update(
-                cached_age_s=round(now - taken), cached_bytes=len(image)
+                cached_age_s=round(now - taken),
+                cached_bytes=len(image),
+                cached_before_restart=station_id in self._images.restored,
             )
         bridge = self._bridge
         rx_age = None if self._last_rx is None else round(now - self._last_rx)
@@ -519,7 +543,29 @@ class CameraMedia:
             purpose = "live_view"
         elif wait_video:
             purpose = "image"
+        for attempt in range(1, SESSION_ATTEMPTS + 1):
+            try:
+                await self._async_start_attempt(
+                    station, viewer, wait_video, purpose, attempt
+                )
+            except NoMediaError:
+                if attempt == SESSION_ATTEMPTS:
+                    raise
+                continue
+            return
+
+    async def _async_start_attempt(
+        self,
+        station: Station,
+        viewer: bool,
+        wait_video: bool,
+        purpose: str,
+        attempt: int,
+    ) -> None:
+        """One session start; the last attempt waits for video without retry."""
         entry = self._journal.session(station.id, purpose)
+        if attempt > 1:
+            entry.update(attempt=attempt)
         # The state of the cloud connection when the session starts.
         entry.update(cloud_connected=self._runtime.connected)
         if self._last_rx is not None:
@@ -527,8 +573,14 @@ class CameraMedia:
         bridge = self._bridge
         assert bridge is not None
         watch = bridge.watch()
+        retry = attempt < SESSION_ATTEMPTS
         try:
-            await self._async_start_session(station, viewer, wait_video, entry, watch)
+            await self._async_start_session(
+                station, viewer, wait_video, entry, watch, retry
+            )
+        except NoMediaError as err:
+            self._close_entry(entry, watch, "no_media", detail=str(err))
+            raise
         except Go2RtcError as err:
             # "No video received" tells how far the session got.
             result = "failed: Go2RtcError"
@@ -561,7 +613,12 @@ class CameraMedia:
         if watch.polls:
             fields.update(watch.as_dict())
         entry.result(result, **fields)
-        if result.startswith(("no_video", "failed")):
+        if result == "no_media":
+            _LOGGER.warning(
+                "Camera session received nothing, starting another one: %s",
+                entry.as_dict(),
+            )
+        elif result.startswith(("no_video", "failed")):
             # Every failure, with all its record: problems are reported once
             # per kind, the log keeps each one.
             _LOGGER.warning("Camera session failed: %s", entry.as_dict())
@@ -573,6 +630,7 @@ class CameraMedia:
         wait_video: bool,
         entry: SessionEntry,
         watch: SessionWatch,
+        retry: bool = False,
     ) -> None:
         bridge = self._bridge
         assert bridge is not None
@@ -630,11 +688,30 @@ class CameraMedia:
         if (times := bridge.ingest_times()) is not None:
             watch.origin = times[1]
         try:
-            await bridge.async_wait_video(VIDEO_TIMEOUT, watch=watch)
+            await self._async_wait_video(bridge, watch, retry)
+        except NoMediaError:
+            await self._async_stop(cause="no_media")
+            raise
         except Go2RtcError:
             await self._async_stop(cause="no_video")
             raise
         entry.mark("video_s")
+
+    @staticmethod
+    async def _async_wait_video(
+        bridge: Go2RtcBridge, watch: SessionWatch, retry: bool
+    ) -> None:
+        """Wait for the video; with ``retry``, give up early if nothing came."""
+        if not retry or MEDIA_WAIT >= VIDEO_TIMEOUT:
+            await bridge.async_wait_video(VIDEO_TIMEOUT, watch=watch)
+            return
+        try:
+            await bridge.async_wait_video(MEDIA_WAIT, watch=watch)
+        except Go2RtcError as err:
+            if not watch.media:
+                raise NoMediaError(str(err)) from err
+            # Media but no video yet: the session works, give it its time.
+            await bridge.async_wait_video(VIDEO_TIMEOUT - MEDIA_WAIT, watch=watch)
 
     async def _async_watch(self, live: Any, renew: bool) -> None:
         """Stop when the session ends, or when renewing it failed."""
@@ -691,6 +768,7 @@ class CameraMedia:
         if notice == "live_ended" and self._continuous:
             message = LIVE_STOPPED
         for session_id, (viewer, send_message) in viewers.items():
+            self._stop_following(session_id)
             if notice is not None:
                 send_message(WebRTCError(notice, message))
             if record := self._viewer_entries.pop(session_id, None):
@@ -822,6 +900,7 @@ class CameraMedia:
             await server.async_stop()
         self._journal.stop_capture()
         await self._journal.async_flush()
+        await self._images.async_flush()
 
     # ------------------------------------------------------------- calls
 
@@ -993,8 +1072,10 @@ class CameraMedia:
         Home Assistant gives up on a camera image after 10 seconds, about the
         time a monitoring session takes to start. So the refresh runs in the
         background: a camera that has an image returns it at once while the
-        refresh serves the next request, and a camera without any image waits
-        for the refresh, which still completes if Home Assistant gives up.
+        refresh serves the next request (during a live view of its station, it
+        waits a few seconds for a frame of it, never until Home Assistant gives
+        up), and a camera without any image waits for the refresh, which still
+        completes if Home Assistant gives up.
         """
         requested = time.monotonic()
         if not self.available or self._bridge is None:
@@ -1013,7 +1094,14 @@ class CameraMedia:
         if cached is not None and not self.live_on(station.id):
             return self._answer_image(station.id, cached, requested)
         try:
-            image = await asyncio.shield(task)
+            if cached is None:
+                image = await asyncio.shield(task)
+            else:
+                # A frame of the live view, unless it comes too late.
+                async with asyncio.timeout(CACHED_IMAGE_WAIT):
+                    image = await asyncio.shield(task)
+        except TimeoutError:
+            return self._answer_image(station.id, cached, requested)
         except asyncio.CancelledError:
             current = asyncio.current_task()
             if task.cancelled() and not (current and current.cancelling()):
@@ -1264,6 +1352,30 @@ class CameraMedia:
         record.result("watching")
         if entry is not None:
             entry.note(f"viewer {session} ({len(self._viewers)} watching)")
+        self._viewer_follows[session_id] = (
+            self._runtime.entry.async_create_background_task(
+                self._hass,
+                self._async_follow_viewer(bridge, session_id, record),
+                f"{DOMAIN} viewer journal",
+            )
+        )
+
+    async def _async_follow_viewer(
+        self, bridge: Go2RtcBridge, session_id: str, record: ViewerEntry
+    ) -> None:
+        """Keep what go2rtc sends the viewers while this one watches."""
+        while session_id in self._viewers:
+            await asyncio.sleep(VIEWER_POLL)
+            if session_id not in self._viewers:
+                return
+            sent = await bridge.async_viewers_state(self._viewer_stream)
+            record.update(sent=sent)
+            record.mark("sent_s")
+
+    def _stop_following(self, session_id: str) -> None:
+        follow = self._viewer_follows.pop(session_id, None)
+        if follow is not None and follow is not asyncio.current_task():
+            follow.cancel()
 
     async def async_viewer_candidate(self, session_id: str, candidate: str) -> None:
         """Forward a browser ICE candidate."""
@@ -1277,14 +1389,19 @@ class CameraMedia:
             self._left_early.add(session_id)
             return
         if entry := self._viewers.pop(session_id, None):
+            self._stop_following(session_id)
             self.async_notify()
             record = self._viewer_entries.pop(session_id, None)
             bridge = self._bridge
             if record is not None and bridge is not None:
-                # What go2rtc sent the viewers, read before this one is closed.
+                # What go2rtc sent the viewers, read before this one is closed;
+                # the browser may already have left go2rtc: what was read while
+                # it watched is kept.
                 sent = await bridge.async_viewers_state(self._viewer_stream)
                 record.mark("closed_s")
-                record.result("left", sent=sent)
+                if "sent" not in record.data:
+                    record.update(sent=sent)
+                record.result("left", sent_at_close=sent)
             if (session := self._entry) is not None:
                 session.note(f"viewer left ({len(self._viewers)} watching)")
             await entry[0].async_close()

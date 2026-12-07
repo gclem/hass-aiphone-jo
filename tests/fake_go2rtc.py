@@ -134,6 +134,11 @@ class FakeGo2Rtc:
     sessions: dict[str, list[int]] = field(default_factory=dict)
     _session_count: int = 0
     video: bool = True
+    # Next pushed sessions through which nothing arrives (no track, no byte).
+    silent_sessions: int = 0
+    _silent: bool = False
+    # Without video, an audio track still arrives: the session works.
+    audio_without_video: bool = False
     # Like go2rtc once a pushed session selected a path to its peer.
     pushed_protocol: str = "http+udp"
     pushed_remote: str = "198.51.100.1:20000 prflx"
@@ -187,11 +192,15 @@ class FakeGo2Rtc:
             return web.Response(status=404)
         producers: list[dict[str, Any]] = [{"url": url} for url in self.streams[name]]
         if self._live(name):
-            receivers = (
-                [{"codec": {"codec_type": "video"}, "packets": 10, "bytes": 1000}]
-                if self.video
-                else []
-            )
+            receivers: list[dict[str, Any]] = []
+            if self._silent:
+                pass
+            elif self.video:
+                receivers = [
+                    {"codec": {"codec_type": "video"}, "packets": 10, "bytes": 1000}
+                ]
+            elif self.audio_without_video:
+                receivers = [{"codec": {"codec_type": "audio"}, "packets": 4}]
             producers.append(
                 {
                     "format_name": "webrtc",
@@ -273,6 +282,9 @@ class FakeGo2Rtc:
         if self.ingest_status != 201:
             return web.Response(status=self.ingest_status)
         self.pushed.add(name)
+        self._silent = self.silent_sessions > 0
+        if self._silent:
+            self.silent_sessions -= 1
         self._session_count += 1
         self.sessions.setdefault(name, []).append(self._session_count)
         return web.Response(

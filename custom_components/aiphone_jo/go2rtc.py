@@ -228,6 +228,18 @@ def _consumers_state(info: dict[str, Any] | None) -> str:
     return f"{len(consumers)} viewer(s): {tracks or 'nothing sent'}"
 
 
+def _has_media(producer: dict[str, Any]) -> bool:
+    """True once a pushed session received anything: a track, or bytes.
+
+    go2rtc lists a receiver for each track once its first packets arrive, and
+    counts the bytes the connection received.
+    """
+    received = producer.get("bytes_recv")
+    return bool(producer.get("receivers")) or (
+        isinstance(received, int) and received > 0
+    )
+
+
 def _has_video(producer: dict[str, Any]) -> bool:
     for receiver in producer.get("receivers") or []:
         codec = (receiver.get("codec") or {}) if isinstance(receiver, dict) else {}
@@ -288,6 +300,8 @@ class SessionWatch:
     state: str = ""
     path: str | None = None
     path_at: float | None = None
+    # When the first media (any track, any byte) reached go2rtc.
+    media_at: float | None = None
     polls: int = 0
     slowest: float = 0.0
     lag: float = 0.0
@@ -308,6 +322,8 @@ class SessionWatch:
             self.first = now
         self.last = now
         self.state = _sessions_state(pushed)
+        if self.media_at is None and any(map(_has_media, pushed)):
+            self.media_at = now
         if self.path is None:
             for producer in pushed:
                 if path := _session_path(producer):
@@ -342,6 +358,11 @@ class SessionWatch:
         if step != self._last_step and len(self.timeline) < TIMELINE:
             self.timeline.append(f"{now:.1f} s {step}")
         self._last_step = step
+
+    @property
+    def media(self) -> bool:
+        """True once any media of the pushed sessions reached go2rtc."""
+        return self.media_at is not None
 
     def slept(self, asked: float, took: float) -> None:
         """Record how late a sleep of the wait loop woke up."""
@@ -380,6 +401,8 @@ class SessionWatch:
         if self.path is not None and self.path_at is not None:
             data["path"] = self.path
             data["path_s"] = round(self.path_at, 1)
+        if self.media_at is not None:
+            data["media_s"] = round(self.media_at, 1)
         return data
 
 
