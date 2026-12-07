@@ -2,7 +2,7 @@
 
 All notable changes to this integration.
 
-## Unreleased
+## 0.4.22
 
 - A camera session through which nothing at all arrives within 6 seconds of
   its answer is closed and started again, once. Some installations get such
