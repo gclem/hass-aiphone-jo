@@ -46,8 +46,19 @@ automation:
 ## No video received
 
 A camera image or live view starts a monitoring session, pushes it into
-go2rtc, then waits 20 seconds for video. When none comes, the `camera_failed`
-problem says how far the session got, for example:
+go2rtc, then waits 20 seconds for video.
+
+When nothing at all reached go2rtc 6 seconds after it answered (no track,
+no byte), the session is closed and a new one started, once: when the video
+comes, its first packets arrive 1 to 4 seconds after the answer, and a
+session that received nothing by then never does. This happens with some
+installations about once in six sessions, at random, while the Aiphone cloud
+reports the session as fine; the new session then works. Each one is logged
+as a warning (`Camera session received nothing, starting another one`) and
+kept in the diagnostics with the outcome `no_media`.
+
+When the video still does not come, the `camera_failed` problem says how far
+the session got, for example:
 
 ```text
 No video received (no pushed session; seen from 0.5 s to 18.1 s with no track, 0 bytes received, path udp host ipv4 public by 0.5 s; answered 21.1 s ago; offer: audio sendonly PCMU, video sendonly H264, setup actpass, 2 udp host ipv4 public; answer: audio recvonly PCMU, video recvonly H264, setup active, 4 udp host ipv4 private)
@@ -98,9 +109,10 @@ problem. The journal is stored privately and survives a restart of Home
 Assistant: records from before the last restart are marked `before_restart`.
 
 **`camera_sessions`:** the last 60 session starts. For each: the station,
-what it was for (`image`, `live_view`, `command`), the outcome (`video`,
-`no_video`, `negotiated`, `interrupted`, `failed: …`) and its steps, in
-seconds after the start:
+what it was for (`image`, `live_view`, `command`), the `attempt` (2 for the
+session started again after one that received nothing), the outcome
+(`video`, `no_media`, `no_video`, `negotiated`, `interrupted`, `failed: …`)
+and its steps, in seconds after the start:
 
 | Field | Step |
 | --- | --- |
@@ -112,6 +124,7 @@ seconds after the start:
 | `negotiated_s` | The station accepted the answer |
 | `seen_s`, `last_seen_s` | go2rtc listed the session (from, and until when if it dropped it) |
 | `path`, `path_s` | Network path found to the relay, and by when |
+| `media_s` | First media (any track or byte) reached go2rtc, in seconds after its answer |
 | `video_s` | First video packets (or `failed_s`: when the start failed) |
 | `image_s` | The image was made from the video |
 | `polls`, `slowest_poll_s` | Readings of the stream state while waiting, and the slowest one |
@@ -122,7 +135,8 @@ seconds after the start:
 | `end`, `ended_s` | Why and when it was closed |
 | `events` | What happened meanwhile: viewers, renewals, failed images |
 
-`end` is `released` (image taken), `unused` (no viewer left), `no_video`,
+`end` is `released` (image taken), `unused` (no viewer left), `no_media`
+(started again), `no_video`,
 `live_ended` (the station ended it, or its renewal gave up),
 `another_station`, `call_started`, `ring_image` or `unload`.
 
@@ -133,14 +147,17 @@ seconds after the start:
 - `images`: for each station, what its camera answered to the image
   requests: `fresh` (a new image), `cached` (the last one), `none`, and
   `gave_up` (Home Assistant stopped waiting after 10 seconds: it shows no
-  image). Also the age of the cached image, when the last one was taken and
-  the last error.
+  image). Also the age of the cached image, whether it was taken before the
+  last restart, when the last one was taken and the last error.
 - `viewers`: the last 40 live views opened by a browser: whether each
   `started` a session or `joined` one, when it was handed to go2rtc
   (`ready_s`) and answered (`answered_s`), how it ended (`left`,
   `left_early`, `stopped: …`, `error: …`) and what go2rtc had sent the
-  viewers of the stream (`sent`). `nothing sent` or `video 0 packets` means
-  the browser was connected but received no video.
+  viewers of the stream: `sent` is read every 5 seconds while the browser
+  watches (`sent_s`: when last read), `sent_at_close` when the live view
+  closes, often after go2rtc already dropped the browser (`no viewer`).
+  `nothing sent` or `video 0 packets` means the browser was connected but
+  received no video.
 - `image_requests`: the last 80 image requests, with the station, the
   answer and how long it took.
 - `go2rtc`: its version, whether Home Assistant runs it, and the state of

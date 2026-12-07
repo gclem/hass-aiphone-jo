@@ -57,6 +57,7 @@ LOG_LINE = 400
 SESSION_KEYS = (
     "station_id",
     "purpose",
+    "attempt",
     "started_at",
     "before_restart",
     "result",
@@ -71,6 +72,7 @@ SESSION_KEYS = (
     "last_seen_s",
     "path",
     "path_s",
+    "media_s",
     "video_s",
     "failed_s",
     "detail",
@@ -89,7 +91,8 @@ SESSION_KEYS = (
 )
 # Fields of a live view: whether it joined a running session or started one,
 # when its offer was handed to go2rtc and answered, what go2rtc sent the
-# viewers of the stream, when it was closed.
+# viewers of the stream (last read while watching, and when; then when it was
+# closed, often after go2rtc already dropped the viewer), when it was closed.
 VIEWER_KEYS = (
     "station_id",
     "opened_at",
@@ -100,6 +103,8 @@ VIEWER_KEYS = (
     "answered_s",
     "go2rtc_error",
     "sent",
+    "sent_s",
+    "sent_at_close",
     "closed_s",
 )
 

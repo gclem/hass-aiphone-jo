@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import re
 from datetime import UTC, datetime
@@ -1279,3 +1280,172 @@ async def test_remove_entry_clears_notices(
     assert await hass.config_entries.async_remove(config_entry.entry_id)
     await hass.async_block_till_done()
     assert not ir.async_get(hass).async_get_issue(DOMAIN, "go2rtc_unavailable")
+
+
+@pytest.fixture
+def media_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give up early on a session that received nothing."""
+    monkeypatch.setattr("custom_components.aiphone_jo.media.MEDIA_WAIT", 0.1)
+
+
+@pytest.mark.usefixtures("media_wait")
+async def test_session_without_media_is_started_again(
+    hass: HomeAssistant,
+    camera_entry: MockConfigEntry,
+    client_holder: ClientHolder,
+    go2rtc: FakeGo2Rtc,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A session through which nothing arrives is replaced by a new one, once."""
+    client = _client(client_holder)
+    media = camera_entry.runtime_data.media
+    go2rtc.silent_sessions = 1
+    caplog.set_level(logging.WARNING)
+    assert await _image(hass) == JPEG
+    assert len(client.lives) == 2
+    assert all(live.exited.is_set() for live in client.lives)
+    first, second = media.journal
+    assert list(first) == [key for key in SESSION_KEYS if key in first]
+    assert (first["result"], first["end"]) == ("no_media", "no_media")
+    assert first["detail"].startswith("No video received (")
+    assert "media_s" not in first
+    assert "attempt" not in first
+    assert (second["result"], second["attempt"]) == ("video", 2)
+    assert second["media_s"] >= 0
+    (warning,) = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING and "Camera session" in record.getMessage()
+    ]
+    assert warning.startswith("Camera session received nothing, starting another one")
+    # A retried session is not a failure: no problem reported.
+    assert media._logged_error is None
+
+
+@pytest.mark.usefixtures("media_wait")
+async def test_second_session_without_media_fails(
+    hass: HomeAssistant,
+    camera_entry: MockConfigEntry,
+    client_holder: ClientHolder,
+    go2rtc: FakeGo2Rtc,
+) -> None:
+    """Only one new session: when it gets nothing either, the image fails."""
+    go2rtc.video = False
+    with pytest.raises(HomeAssistantError):
+        await _image(hass)
+    assert len(_client(client_holder).lives) == 2
+    results = [session["result"] for session in camera_entry.runtime_data.media.journal]
+    assert results == ["no_media", "no_video"]
+
+
+@pytest.mark.usefixtures("media_wait")
+async def test_session_with_media_is_given_its_time(
+    hass: HomeAssistant,
+    camera_entry: MockConfigEntry,
+    client_holder: ClientHolder,
+    go2rtc: FakeGo2Rtc,
+) -> None:
+    """A session that receives audio works: its video is awaited, not replaced."""
+    go2rtc.video = False
+    go2rtc.audio_without_video = True
+    with pytest.raises(HomeAssistantError):
+        await _image(hass)
+    assert len(_client(client_holder).lives) == 1
+    (session,) = camera_entry.runtime_data.media.journal
+    assert session["result"] == "no_video"
+    assert session["media_s"] >= 0
+
+
+async def test_images_survive_restart(
+    hass: HomeAssistant,
+    camera_entry: MockConfigEntry,
+    client_holder: ClientHolder,
+    go2rtc: FakeGo2Rtc,
+    hass_storage: dict[str, Any],
+) -> None:
+    """After a restart, the camera shows its last image while taking a new one."""
+    assert await _image(hass) == JPEG
+    assert await hass.config_entries.async_unload(camera_entry.entry_id)
+    await hass.async_block_till_done()
+    key = f"{DOMAIN}.{camera_entry.entry_id}.camera_images"
+    stored = hass_storage[key]["data"]["images"]["101"]
+    assert base64.b64decode(stored["jpeg"]) == JPEG
+    assert stored["taken"] <= datetime.now(UTC).timestamp()
+
+    client = _client(client_holder)
+    client.gate = asyncio.Event()
+    go2rtc.frame = b"\xff\xd8new\xff\xd9"
+    assert await hass.config_entries.async_setup(camera_entry.entry_id)
+    await hass.async_block_till_done()
+    media = camera_entry.runtime_data.media
+    images = (await media.async_diagnostics())["images"]["101"]
+    assert images["cached_before_restart"] is True
+    # Kept with its age: older than the refresh interval, it is refreshed.
+    _age_cache(camera_entry, 31)
+    # Answered at once, though the new session waits for the station.
+    async with asyncio.timeout(1):
+        assert await _image(hass) == JPEG
+    client.gate.set()
+    await _settle(hass)
+    assert await _image(hass) == b"\xff\xd8new\xff\xd9"
+    images = (await media.async_diagnostics())["images"]["101"]
+    assert images["cached_before_restart"] is False
+
+    assert await hass.config_entries.async_remove(camera_entry.entry_id)
+    await hass.async_block_till_done()
+    assert key not in hass_storage
+
+
+async def test_live_image_answers_with_the_last_one(
+    hass: HomeAssistant,
+    camera_entry: MockConfigEntry,
+    go2rtc: FakeGo2Rtc,
+    hass_ws_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """During a live view without video, the last image is returned in time."""
+    monkeypatch.setattr("custom_components.aiphone_jo.media.CACHED_IMAGE_WAIT", 0.1)
+    assert await _image(hass) == JPEG
+    ws = await hass_ws_client(hass)
+    await _offer(ws)
+    await _events(ws, 3)
+    _age_cache(camera_entry, 31)
+    go2rtc.video = False
+    go2rtc.frame = b"\xff\xd8new\xff\xd9"
+    async with asyncio.timeout(1):
+        assert await _image(hass) == JPEG
+    # The frame of the live view still comes, for the next request.
+    go2rtc.video = True
+    media = camera_entry.runtime_data.media
+    await until(lambda: media.cached_image(101) == b"\xff\xd8new\xff\xd9")
+    answers = [request["answer"] for request in media._journal.image_requests()]
+    assert answers == ["fresh", "cached"]
+
+
+async def test_viewer_sending_followed(
+    hass: HomeAssistant,
+    camera_entry: MockConfigEntry,
+    go2rtc: FakeGo2Rtc,
+    hass_ws_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What go2rtc sends the viewers is read while they watch, not only at the end."""
+    monkeypatch.setattr("custom_components.aiphone_jo.media.VIEWER_POLL", 0.02)
+    media = camera_entry.runtime_data.media
+    ws = await hass_ws_client(hass)
+    subscription = await _offer(ws)
+    await _events(ws, 3)
+    await until(lambda: "sent_s" in media._journal.viewers()[0])
+    # The browser left go2rtc before Home Assistant closes the live view.
+    go2rtc.stream_viewers.clear()
+    await ws.send_json_auto_id(
+        {"type": "unsubscribe_events", "subscription": subscription}
+    )
+    await ws.receive_json()
+    await until(lambda: media._journal.viewers()[0]["result"] == "left")
+    (viewer,) = media._journal.viewers()
+    assert list(viewer) == [key for key in VIEWER_KEYS if key in viewer]
+    assert viewer["sent"] == "1 viewer(s): video 25 packets"
+    assert viewer["sent_at_close"] == "no viewer"
+    assert 0 <= viewer["sent_s"] <= viewer["closed_s"]
+    assert not media._viewer_follows

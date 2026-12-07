@@ -2,6 +2,24 @@
 
 All notable changes to this integration.
 
+## Unreleased
+
+- A camera session through which nothing at all arrives within 6 seconds of
+  its answer is closed and started again, once. Some installations get such
+  a session about once in six, at random, while the Aiphone cloud reports
+  it as fine: the image or live view used to fail after 24 seconds, it now
+  comes from the new session. When the video comes, it arrives 1 to 4
+  seconds after the answer.
+- The last image of each camera is kept across restarts of Home Assistant
+  (private store): the entity picture shows it at once after a restart,
+  instead of nothing until the first session gives one.
+- During a live view of its station, a camera that has an image answers
+  with it after 8 seconds instead of waiting for a new one until Home
+  Assistant gives up (10 seconds) and shows no picture.
+- The diagnostics read what go2rtc sends each browser every 5 seconds while
+  it watches: read only when the live view closed, it was always empty,
+  go2rtc having already dropped the browser.
+
 ## 0.4.21
 
 - The camera journal is stored privately and survives a restart of Home

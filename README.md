@@ -107,7 +107,9 @@ Pairing details, troubleshooting and options are in the
     renews its session.
 - **Images:**
   - A new image takes several seconds, and Home Assistant gives up after 10
-    seconds: the first image after a restart can fail once.
+    seconds: the cameras answer with their last image, kept across restarts,
+    while a new one is taken. Only a camera that never had an image can show
+    none at first.
   - While a station rings, its camera only shows the last image, or the
     visitor's picture with the snapshot on ring.
 - **Audio** comes from the station only, unless talking to the visitor

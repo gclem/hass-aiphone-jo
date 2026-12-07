@@ -25,6 +25,7 @@ from .api import (
 from .const import CONF_CREDENTIALS, CONF_STATIONS, DOMAIN, RING_TIMEOUT
 from .coordinator import AiphoneJoRuntime
 from .health import async_delete_issues, async_entry_device
+from .image_cache import async_remove_image_store
 from .journal import async_remove_journal_store
 from .media import ISSUES
 from .names import async_get_station_namer
@@ -151,6 +152,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await async_remove_store(hass, entry.entry_id)
     await async_remove_sessions_store(hass, entry.entry_id)
     await async_remove_journal_store(hass, entry.entry_id)
+    await async_remove_image_store(hass, entry.entry_id)
     removed = False
     try:
         credentials = credentials_from_storage(
