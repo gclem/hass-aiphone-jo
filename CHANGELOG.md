@@ -2,7 +2,7 @@
 
 All notable changes to this integration.
 
-## Unreleased
+## 0.4.23
 
 - A camera session that receives nothing is now started again up to twice,
   instead of once: on 0.4.22 a live view still failed when two sessions in
