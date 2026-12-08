@@ -2,6 +2,20 @@
 
 All notable changes to this integration.
 
+## Unreleased
+
+- A camera session that receives nothing is now started again up to twice,
+  instead of once: on 0.4.22 a live view still failed when two sessions in
+  a row received nothing (1 of 4 retries in the report of #60).
+- On the third session, go2rtc opens the encryption (DTLS) itself instead
+  of waiting for the Aiphone relay to open it. The relay's offer allows
+  both; the journal (`encryption: go2rtc`) and a warning ("Camera session
+  worked with the encryption opened by go2rtc") tell whether the relay does
+  better this way.
+- The diagnostics and the "No video received" message end with
+  `encryption opened by go2rtc` for such a session, and show the setup role
+  that the relay sent and received.
+
 ## 0.4.22
 
 - A camera session through which nothing at all arrives within 6 seconds of
