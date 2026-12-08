@@ -152,6 +152,37 @@ async def test_ingest(bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc) -> None:
     assert "a=mid:video" in answer
 
 
+async def test_ingest_with_go2rtc_opening_the_encryption(
+    bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc
+) -> None:
+    """go2rtc is told the relay only accepts DTLS, the relay that go2rtc opens it."""
+    await bridge.async_ensure_stream()
+    answer = await bridge.async_ingest(JANUS_OFFER, dtls_client=True)
+    _, sent = go2rtc.ingests[0]
+    assert "a=setup:actpass" not in sent
+    assert sent.count("a=setup:passive\r\n") == 2
+    assert "a=setup:passive" not in answer
+    assert answer.count("a=setup:active\r\n") == 2
+    report = await bridge.async_video_report()
+    # What the relay sent and received, and that go2rtc opened it.
+    assert "offer: audio sendonly PCMU, video sendonly H264, setup actpass, " in report
+    assert ", setup active, " in report
+    assert report.endswith("; encryption opened by go2rtc")
+
+
+async def test_ingest_without_actpass_is_not_changed(
+    bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc
+) -> None:
+    """An offer that already chose its role is pushed as it is."""
+    await bridge.async_ensure_stream()
+    offer = JANUS_OFFER.replace("a=setup:actpass", "a=setup:active")
+    answer = await bridge.async_ingest(offer, dtls_client=True)
+    _, sent = go2rtc.ingests[0]
+    assert sent.count("a=setup:active\r\n") == 2
+    assert "a=setup:passive" in answer
+    assert "encryption opened" not in await bridge.async_video_report()
+
+
 async def test_ingest_refused(bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc) -> None:
     """A missing stream (404) is an error."""
     with pytest.raises(Go2RtcError):
@@ -180,8 +211,9 @@ async def test_wait_video(bridge: Go2RtcBridge, go2rtc: FakeGo2Rtc) -> None:
     ), message
     # What the offer and the answer held: media, codecs, candidates.
     assert message.endswith(
-        "offer: audio sendonly PCMU, video sendonly H264, 2 udp host ipv4 private; "
-        "answer: audio recvonly, video recvonly, 1 udp host ipv4 private)"
+        "offer: audio sendonly PCMU, video sendonly H264, setup actpass, ice-lite, "
+        "2 udp host ipv4 private; answer: audio recvonly, video recvonly, "
+        "setup passive, 1 udp host ipv4 private)"
     ), message
     assert "198.51.100" not in message
     assert "192.0.2" not in message
@@ -320,7 +352,8 @@ def test_sdp_summary() -> None:
     """Media, codecs, encryption role and candidates, never an address."""
     assert (
         _sdp_summary(JANUS_OFFER)
-        == "audio sendonly PCMU, video sendonly H264, 2 udp host ipv4 private"
+        == "audio sendonly PCMU, video sendonly H264, setup actpass, ice-lite, "
+        "2 udp host ipv4 private"
     )
     rejected = JANUS_OFFER.replace("m=audio 9 ", "m=audio 0 ")
     assert _sdp_summary(rejected).startswith("audio (rejected) sendonly PCMU, video ")

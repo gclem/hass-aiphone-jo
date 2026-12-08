@@ -89,9 +89,13 @@ VIDEO_TIMEOUT = 20.0
 # comes, the first packets reach go2rtc 1 to 4 seconds after its answer; a
 # session that received nothing by then never does (the relay sends nothing
 # through it, while the Aiphone cloud keeps it open): it is closed and a new
-# one started, once, which then works.
+# one started, which usually works.
 MEDIA_WAIT = 6.0
-SESSION_ATTEMPTS = 2
+SESSION_ATTEMPTS = 3
+# The attempt on which go2rtc opens the encryption (DTLS) itself, instead of
+# waiting for the relay to open it: tried only after two sessions received
+# nothing, the journal tells whether it does better.
+DTLS_CLIENT_ATTEMPT = 3
 # Seconds an image of the live view waits for video: when the station renews
 # its session, the live stream restarts and briefly carries no video.
 LIVE_IMAGE_WAIT = 8.0
@@ -566,6 +570,9 @@ class CameraMedia:
         entry = self._journal.session(station.id, purpose)
         if attempt > 1:
             entry.update(attempt=attempt)
+        dtls_client = attempt == DTLS_CLIENT_ATTEMPT
+        if dtls_client:
+            entry.update(encryption="go2rtc")
         # The state of the cloud connection when the session starts.
         entry.update(cloud_connected=self._runtime.connected)
         if self._last_rx is not None:
@@ -576,7 +583,7 @@ class CameraMedia:
         retry = attempt < SESSION_ATTEMPTS
         try:
             await self._async_start_session(
-                station, viewer, wait_video, entry, watch, retry
+                station, viewer, wait_video, entry, watch, retry, dtls_client
             )
         except NoMediaError as err:
             self._close_entry(entry, watch, "no_media", detail=str(err))
@@ -599,6 +606,12 @@ class CameraMedia:
         if wait_video:
             result = "video"
         self._close_entry(entry, watch, result)
+        if dtls_client:
+            # Each one tells whether the relay does better this way.
+            _LOGGER.warning(
+                "Camera session worked with the encryption opened by go2rtc: %s",
+                entry.as_dict(),
+            )
 
     def _close_entry(
         self, entry: SessionEntry, watch: SessionWatch, result: str, **fields: Any
@@ -631,6 +644,7 @@ class CameraMedia:
         entry: SessionEntry,
         watch: SessionWatch,
         retry: bool = False,
+        dtls_client: bool = False,
     ) -> None:
         bridge = self._bridge
         assert bridge is not None
@@ -645,7 +659,7 @@ class CameraMedia:
         async def negotiate(offer: str) -> str:
             """Push each session of the live view, and note the renewals."""
             nonlocal negotiations
-            answer = await bridge.async_ingest(offer)
+            answer = await bridge.async_ingest(offer, dtls_client=dtls_client)
             negotiations += 1
             entry.update(negotiations=negotiations)
             if negotiations > 1:

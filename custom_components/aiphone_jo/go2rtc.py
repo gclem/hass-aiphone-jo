@@ -176,6 +176,11 @@ def _sdp_summary(sdp: str) -> str:
     return ", ".join(parts)
 
 
+def _with_setup(sdp: str, old: str, new: str) -> str:
+    """The SDP with its ``a=setup:old`` lines made ``a=setup:new``."""
+    return re.sub(rf"^a=setup:{old}(?=\r?$)", f"a=setup:{new}", sdp, flags=re.M)
+
+
 def _pushed_sessions(info: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Sessions pushed into a stream (not its configured sources)."""
     return [
@@ -586,11 +591,21 @@ class Go2RtcBridge:
         """
         await self._create(self.relay, self.relay_source)
 
-    async def async_ingest(self, offer: str, stream: str | None = None) -> str:
-        """Push the relay's offer into the stream; return the answer for the relay."""
+    async def async_ingest(
+        self, offer: str, stream: str | None = None, dtls_client: bool = False
+    ) -> str:
+        """Push the relay's offer into the stream; return the answer for the relay.
+
+        With ``dtls_client``, go2rtc opens the encryption (DTLS) instead of
+        waiting for the relay to open it: go2rtc is told the relay only
+        accepts it (``setup:passive``), and the relay that go2rtc opens it
+        (``setup:active``), which its offer (``actpass``) allows.
+        """
         target = stream or self.stream
         offered = time.monotonic()
-        normalized, restore = normalize_mids(offer)
+        swap = dtls_client and re.search(r"^a=setup:actpass\r?$", offer, re.M)
+        pushed = _with_setup(offer, "actpass", "passive") if swap else offer
+        normalized, restore = normalize_mids(pushed)
         self._ingests.pop(target, None)
         status, body = await self._request(
             "POST", self._url("api/webrtc", dst=target), data=normalized
@@ -598,7 +613,12 @@ class Go2RtcBridge:
         if status not in (200, 201):
             raise Go2RtcError(f"Ingest refused: HTTP {status}")
         answer = body.decode()
+        if swap:
+            answer = _with_setup(answer, "passive", "active")
+        # What the relay sent and received.
         summary = f"offer: {_sdp_summary(offer)}; answer: {_sdp_summary(answer)}"
+        if swap:
+            summary += "; encryption opened by go2rtc"
         self._ingests[target] = (summary, offered, time.monotonic())
         _LOGGER.debug("Session pushed into %s: %s", target, summary)
         return restore(answer)

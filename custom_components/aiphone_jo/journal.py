@@ -58,6 +58,7 @@ SESSION_KEYS = (
     "station_id",
     "purpose",
     "attempt",
+    "encryption",
     "started_at",
     "before_restart",
     "result",
