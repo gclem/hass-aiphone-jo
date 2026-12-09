@@ -2,7 +2,7 @@
 
 All notable changes to this integration.
 
-## Unreleased
+## 0.4.24
 
 - The camera goes back to what 0.4.22 did: a session that receives nothing
   is started again once, and that second session waits the full 20 seconds.
