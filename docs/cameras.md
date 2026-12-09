@@ -4,12 +4,28 @@
 
 ## One camera per entrance station
 
-Each entrance station with a camera has its own camera entity:
+Each entrance station with a camera, as the Aiphone cloud lists them for the
+installation, has its own camera entity:
 
 - **Camera** shows the station chosen in the options;
 - each other station has a camera named after it, for example **Back
   camera**;
-- with a single entrance station, only **Camera** exists.
+- when the cloud lists a single entrance station, only **Camera** exists.
+
+The cloud may list an entrance where no station is installed: it was seen on
+an installation with one station, for which two entrances are listed, both
+with a camera. The integration does not tell the difference, and makes a
+camera for the missing station too:
+
+- **disable that camera entity** in Home Assistant and remove it from your
+  dashboards: a disabled camera starts no session;
+- check that **Preferred entrance station**, in the
+  [options](configuration.md#options), is the station that is installed;
+- left on a dashboard, that camera asks the missing station for an image at
+  each refresh. On that installation, some of these requests got no answer
+  and were only given up 32 to 36 seconds later. The intercom runs one
+  session at a time (see [below](#one-session-at-a-time)), so the other
+  camera waits meanwhile.
 
 ## Live view and still images
 
