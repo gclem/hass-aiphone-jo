@@ -1329,58 +1329,55 @@ async def test_second_session_without_media_fails(
     client_holder: ClientHolder,
     go2rtc: FakeGo2Rtc,
 ) -> None:
-    """Three sessions at most: when the third gets nothing either, the image fails."""
+    """Only one new session: when it gets nothing either, the image fails."""
     go2rtc.video = False
     with pytest.raises(HomeAssistantError):
         await _image(hass)
-    assert len(_client(client_holder).lives) == 3
+    assert len(_client(client_holder).lives) == 2
     results = [session["result"] for session in camera_entry.runtime_data.media.journal]
-    assert results == ["no_media", "no_media", "no_video"]
+    assert results == ["no_media", "no_video"]
 
 
 @pytest.mark.usefixtures("media_wait")
-async def test_third_session_has_go2rtc_open_the_encryption(
+async def test_second_session_waits_for_late_media(
     hass: HomeAssistant,
     camera_entry: MockConfigEntry,
     client_holder: ClientHolder,
     go2rtc: FakeGo2Rtc,
-    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """After two empty sessions, go2rtc opens the encryption of the third."""
-    client = _client(client_holder)
-    media = camera_entry.runtime_data.media
-    go2rtc.silent_sessions = 2
-    caplog.set_level(logging.WARNING)
+    """The last session gets the whole wait: media that comes late is served."""
+    monkeypatch.setattr("custom_components.aiphone_jo.media.VIDEO_TIMEOUT", 2.0)
+    # Later than MEDIA_WAIT (0.1 s here), long before VIDEO_TIMEOUT.
+    go2rtc.media_delay = 0.3
     assert await _image(hass) == JPEG
-    assert len(client.lives) == 3
-    # The first two sessions are pushed as offered, the third one with the
-    # relay accepting the encryption only: go2rtc then opens it.
+    assert len(_client(client_holder).lives) == 2
+    first, second = camera_entry.runtime_data.media.journal
+    assert first["result"] == "no_media"
+    assert (second["result"], second["attempt"]) == ("video", 2)
+
+
+@pytest.mark.usefixtures("media_wait")
+async def test_sessions_are_negotiated_as_offered(
+    hass: HomeAssistant,
+    camera_entry: MockConfigEntry,
+    client_holder: ClientHolder,
+    go2rtc: FakeGo2Rtc,
+) -> None:
+    """Every session, the new one too: the offer and the answer go as they are."""
+    client = _client(client_holder)
+    go2rtc.silent_sessions = 1
+    assert await _image(hass) == JPEG
+    assert len(client.lives) == 2
+    # go2rtc gets the relay's offer, where either side may open the
+    # encryption, and the relay the answer of go2rtc, which waits for it.
     offers = [body for _, body in go2rtc.ingests]
-    assert ["a=setup:actpass" in offer for offer in offers] == [True, True, False]
-    assert "a=setup:passive" in offers[2]
-    # The relay is told that go2rtc opens it.
+    assert all("a=setup:actpass" in offer for offer in offers)
     answers = [live.answer or "" for live in client.lives]
-    assert ["a=setup:passive" in answer for answer in answers] == [True, True, False]
-    assert "a=setup:active" in answers[2]
-    first, second, third = media.journal
-    assert "encryption" not in first
-    assert "encryption" not in second
-    assert (third["result"], third["attempt"], third["encryption"]) == (
-        "video",
-        3,
-        "go2rtc",
-    )
-    assert list(third) == [key for key in SESSION_KEYS if key in third]
-    warnings = [
-        record.getMessage()
-        for record in caplog.records
-        if record.levelno == logging.WARNING and "Camera session" in record.getMessage()
-    ]
-    assert len(warnings) == 3
-    assert warnings[2].startswith(
-        "Camera session worked with the encryption opened by go2rtc"
-    )
-    assert media._logged_error is None
+    assert all("a=setup:passive" in answer for answer in answers)
+    assert not any("a=setup:active" in answer for answer in answers)
+    journal = camera_entry.runtime_data.media.journal
+    assert not any("encryption" in session for session in journal)
 
 
 @pytest.mark.usefixtures("media_wait")

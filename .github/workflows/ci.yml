@@ -61,9 +61,19 @@ jobs:
         run: python scripts/check_requirements.py latest dev
 
   go2rtc:
-    name: go2rtc bridge
+    name: go2rtc bridge (${{ matrix.go2rtc.version }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The versions run by Home Assistant: 1.9.15 until 2026.12.0, 1.10.0
+        # from 2026.12.1.
+        go2rtc:
+          - version: v1.9.15
+            sha256: 20b46c6910734cb05ecefb234066f36868ff19b42ba1418a7a32e13a3e035712
+          - version: v1.10.0
+            sha256: 4446615151954aa0dd107f69f93cbc643058d891c685c02ac93c385c67c5b922
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,8 +91,8 @@ jobs:
           ffmpeg -hide_banner -version | head -1
       - name: Start go2rtc
         env:
-          GO2RTC_VERSION: v1.9.15
-          GO2RTC_SHA256: 20b46c6910734cb05ecefb234066f36868ff19b42ba1418a7a32e13a3e035712
+          GO2RTC_VERSION: ${{ matrix.go2rtc.version }}
+          GO2RTC_SHA256: ${{ matrix.go2rtc.sha256 }}
         run: |
           curl -fsSL -o "$RUNNER_TEMP/go2rtc" \
             "https://github.com/AlexxIT/go2rtc/releases/download/$GO2RTC_VERSION/go2rtc_linux_amd64"

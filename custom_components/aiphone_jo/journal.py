@@ -58,6 +58,7 @@ SESSION_KEYS = (
     "station_id",
     "purpose",
     "attempt",
+    # Written by 0.4.23 only (third session), kept for its stored entries.
     "encryption",
     "started_at",
     "before_restart",

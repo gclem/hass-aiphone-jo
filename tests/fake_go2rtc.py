@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -142,6 +143,9 @@ class FakeGo2Rtc:
     # Next pushed sessions through which nothing arrives (no track, no byte).
     silent_sessions: int = 0
     _silent: bool = False
+    # Seconds after a session is pushed during which nothing arrives yet.
+    media_delay: float = 0.0
+    _pushed_at: float = 0.0
     # Without video, an audio track still arrives: the session works.
     audio_without_video: bool = False
     # Like go2rtc once a pushed session selected a path to its peer.
@@ -198,7 +202,7 @@ class FakeGo2Rtc:
         producers: list[dict[str, Any]] = [{"url": url} for url in self.streams[name]]
         if self._live(name):
             receivers: list[dict[str, Any]] = []
-            if self._silent:
+            if self._silent or time.monotonic() - self._pushed_at < self.media_delay:
                 pass
             elif self.video:
                 receivers = [
@@ -288,6 +292,7 @@ class FakeGo2Rtc:
             return web.Response(status=self.ingest_status)
         self.pushed.add(name)
         self._silent = self.silent_sessions > 0
+        self._pushed_at = time.monotonic()
         if self._silent:
             self.silent_sessions -= 1
         self._session_count += 1

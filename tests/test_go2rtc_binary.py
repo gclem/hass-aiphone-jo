@@ -101,7 +101,6 @@ async def _relay(
     audio_direction: str = "sendonly",
     video: MediaStreamTrack | None = None,
     ice_lite: bool = False,
-    dtls_client: bool = False,
 ) -> RTCPeerConnection:
     """Push a session into the stream like the relay does.
 
@@ -113,7 +112,7 @@ async def _relay(
         offer = offer.replace("\r\nm=", "\r\na=ice-lite\r\nm=", 1)
         assert "a=ice-lite" in offer
     assert "a=setup:actpass" in offer
-    answer = await bridge.async_ingest(offer, stream, dtls_client=dtls_client)
+    answer = await bridge.async_ingest(offer, stream)
     assert "a=mid:audio" in answer
     assert "a=inactive" not in answer
     await pc.setRemoteDescription(
@@ -250,28 +249,17 @@ async def test_relay_session_through_go2rtc(bridge: Go2RtcBridge) -> None:
         await relay.close()
 
 
-@pytest.mark.parametrize(
-    ("ice_lite", "dtls_client"), [(True, False), (True, True), (False, True)]
-)
-async def test_encryption_roles(
-    bridge: Go2RtcBridge, ice_lite: bool, dtls_client: bool
-) -> None:
-    """Video flows whichever side opens the encryption.
+async def test_ice_lite_offer(bridge: Go2RtcBridge) -> None:
+    """Video flows from an ice-lite offer like the relay's.
 
-    Against an ice-lite offer like the relay's, go2rtc answers ``passive``:
-    it waits for the relay to open the encryption. With ``dtls_client`` it is
-    told the relay only accepts it, and opens it itself (#60).
+    go2rtc answers ``passive``: it waits for the relay to open the encryption.
     """
     await bridge.async_reset_stream()
-    relay = await _relay(bridge, ice_lite=ice_lite, dtls_client=dtls_client)
+    relay = await _relay(bridge, ice_lite=True)
     try:
         await bridge.async_wait_video(15)
         report = await bridge.async_video_report()
-        assert ("encryption opened by go2rtc" in report) is dtls_client, report
-        if ice_lite and not dtls_client:
-            assert re.search(r"; answer: [^;]*setup passive", report), report
-        if dtls_client:
-            assert re.search(r"; answer: [^;]*setup active", report), report
+        assert re.search(r"; answer: [^;]*setup passive", report), report
         assert (await _watch(bridge, 2))["video"] > 0
     finally:
         await relay.close()

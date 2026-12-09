@@ -2,6 +2,18 @@
 
 All notable changes to this integration.
 
+## Unreleased
+
+- The camera goes back to what 0.4.22 did: a session that receives nothing
+  is started again once, and that second session waits the full 20 seconds.
+  The third session of 0.4.23, in which go2rtc opened the encryption (DTLS)
+  itself, is removed: in the report of #60, 1 such session in 6 got video,
+  no better than the others at that time (2 in 14), and an image or live
+  view that could not be served failed after 52 to 60 seconds instead of 39
+  to 44.
+- The bridge tests also run against go2rtc 1.10.0, the version shipped with
+  Home Assistant from 2026.12.1 (they only ran against 1.9.15).
+
 ## 0.4.23
 
 - A camera session that receives nothing is now started again up to twice,
