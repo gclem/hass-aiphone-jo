@@ -2,6 +2,19 @@
 
 All notable changes to this integration.
 
+## Unreleased
+
+- The third camera session is negotiated like the others again. On 0.4.23,
+  go2rtc opened its encryption (DTLS) itself: in the report of #60, 1 such
+  session in 6 got video, no better than the others at that time (2 in 14),
+  and each one that failed kept the image or live view waiting 20 seconds
+  more.
+- No session waits more than 6 seconds for its first media any more, the
+  last attempt included: of the 21 sessions on record that were given the
+  full 20 seconds after receiving nothing, none got video. An image or live
+  view that cannot be served now fails after about 40 seconds, instead of
+  52 to 60 on 0.4.23.
+
 ## 0.4.23
 
 - A camera session that receives nothing is now started again up to twice,

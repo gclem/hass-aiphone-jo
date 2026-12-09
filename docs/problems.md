@@ -46,25 +46,23 @@ automation:
 ## No video received
 
 A camera image or live view starts a monitoring session, pushes it into
-go2rtc, then waits 20 seconds for video.
+go2rtc, then waits for video: 20 seconds once something arrived.
 
 When nothing at all reached go2rtc 6 seconds after it answered (no track,
 no byte), the session is closed and a new one started, twice at most: when
 the video comes, its first packets arrive 1 to 4 seconds after the answer,
-and a session that received nothing by then never does. This happens with
-some installations about once in six sessions, at random, while the Aiphone
-cloud reports the session as fine; the new session usually works. Each one
-is logged as a warning (`Camera session received nothing, starting another
-one`) and kept in the diagnostics with the outcome `no_media`.
+and a session that received nothing by then never does. This happens at
+random with some installations, from one session in six to most of them
+depending on the day, while the Aiphone cloud reports the session as fine;
+the cause is not known. Each one is logged as a warning (`Camera session
+received nothing, starting another one`) and kept in the diagnostics with
+the outcome `no_media`. The third session gives up after the same 6
+seconds, with the outcome `no_video`: an image or live view that cannot be
+served fails about 40 seconds after it was asked for.
 
-On the third session, go2rtc opens the encryption (DTLS) itself instead of
-waiting for the Aiphone relay to open it, which the relay's offer allows:
-go2rtc is told that the relay only accepts it (`setup:passive`), the relay
-that go2rtc opens it (`setup:active`). Such a session is marked
-`encryption: go2rtc` in the diagnostics, its report ends with `encryption
-opened by go2rtc`, and when it works a warning says so (`Camera session
-worked with the encryption opened by go2rtc`): they tell whether the relay
-does better this way.
+Version 0.4.23 had go2rtc open the encryption (DTLS) of the third session
+itself (`encryption: go2rtc` in its records). It did no better (1 session
+in 6 got video in the report of #60) and was removed in 0.4.24.
 
 When the video still does not come, the `camera_failed` problem says how far
 the session got, for example:
@@ -120,9 +118,9 @@ Assistant: records from before the last restart are marked `before_restart`.
 **`camera_sessions`:** the last 60 session starts. For each: the station,
 what it was for (`image`, `live_view`, `command`), the `attempt` (2 and 3
 for the sessions started again after ones that received nothing), the
-`encryption` (`go2rtc` when go2rtc opened it, on the third), the outcome
-(`video`, `no_media`, `no_video`, `negotiated`, `interrupted`, `failed: …`)
-and its steps, in seconds after the start:
+`encryption` (`go2rtc`, only in records of third sessions made by 0.4.23),
+the outcome (`video`, `no_media`, `no_video`, `negotiated`, `interrupted`,
+`failed: …`) and its steps, in seconds after the start:
 
 | Field | Step |
 | --- | --- |

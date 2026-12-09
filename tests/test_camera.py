@@ -6,6 +6,7 @@ import asyncio
 import base64
 import logging
 import re
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1323,62 +1324,70 @@ async def test_session_without_media_is_started_again(
 
 
 @pytest.mark.usefixtures("media_wait")
-async def test_second_session_without_media_fails(
+async def test_third_session_without_media_fails(
     hass: HomeAssistant,
     camera_entry: MockConfigEntry,
     client_holder: ClientHolder,
     go2rtc: FakeGo2Rtc,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Three sessions at most: when the third gets nothing either, the image fails."""
+    """Three sessions at most, and the last gives up as early as the others."""
+    # Long enough to tell an attempt that waits for it from one that does not.
+    monkeypatch.setattr("custom_components.aiphone_jo.media.VIDEO_TIMEOUT", 30.0)
     go2rtc.video = False
+    started = time.monotonic()
     with pytest.raises(HomeAssistantError):
         await _image(hass)
+    assert time.monotonic() - started < 10
     assert len(_client(client_holder).lives) == 3
-    results = [session["result"] for session in camera_entry.runtime_data.media.journal]
-    assert results == ["no_media", "no_media", "no_video"]
+    journal = camera_entry.runtime_data.media.journal
+    assert [session["result"] for session in journal] == [
+        "no_media",
+        "no_media",
+        "no_video",
+    ]
+    assert [session["end"] for session in journal] == [
+        "no_media",
+        "no_media",
+        "no_video",
+    ]
 
 
 @pytest.mark.usefixtures("media_wait")
-async def test_third_session_has_go2rtc_open_the_encryption(
+async def test_third_session_is_like_the_others(
     hass: HomeAssistant,
     camera_entry: MockConfigEntry,
     client_holder: ClientHolder,
     go2rtc: FakeGo2Rtc,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """After two empty sessions, go2rtc opens the encryption of the third."""
+    """After two empty sessions, a third one is started, negotiated as offered."""
     client = _client(client_holder)
     media = camera_entry.runtime_data.media
     go2rtc.silent_sessions = 2
     caplog.set_level(logging.WARNING)
     assert await _image(hass) == JPEG
     assert len(client.lives) == 3
-    # The first two sessions are pushed as offered, the third one with the
-    # relay accepting the encryption only: go2rtc then opens it.
+    # Every session is pushed as the relay offered it, and the relay gets
+    # the answer of go2rtc as it is.
     offers = [body for _, body in go2rtc.ingests]
-    assert ["a=setup:actpass" in offer for offer in offers] == [True, True, False]
-    assert "a=setup:passive" in offers[2]
-    # The relay is told that go2rtc opens it.
+    assert all("a=setup:actpass" in offer for offer in offers)
     answers = [live.answer or "" for live in client.lives]
-    assert ["a=setup:passive" in answer for answer in answers] == [True, True, False]
-    assert "a=setup:active" in answers[2]
+    assert all("a=setup:passive" in answer for answer in answers)
+    assert not any("a=setup:active" in answer for answer in answers)
     first, second, third = media.journal
-    assert "encryption" not in first
-    assert "encryption" not in second
-    assert (third["result"], third["attempt"], third["encryption"]) == (
-        "video",
-        3,
-        "go2rtc",
-    )
+    assert (third["result"], third["attempt"]) == ("video", 3)
+    assert not any("encryption" in session for session in (first, second, third))
     assert list(third) == [key for key in SESSION_KEYS if key in third]
     warnings = [
         record.getMessage()
         for record in caplog.records
         if record.levelno == logging.WARNING and "Camera session" in record.getMessage()
     ]
-    assert len(warnings) == 3
-    assert warnings[2].startswith(
-        "Camera session worked with the encryption opened by go2rtc"
+    assert len(warnings) == 2
+    assert all(
+        warning.startswith("Camera session received nothing, starting another one")
+        for warning in warnings
     )
     assert media._logged_error is None
 

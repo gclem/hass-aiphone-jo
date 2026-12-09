@@ -89,13 +89,10 @@ VIDEO_TIMEOUT = 20.0
 # comes, the first packets reach go2rtc 1 to 4 seconds after its answer; a
 # session that received nothing by then never does (the relay sends nothing
 # through it, while the Aiphone cloud keeps it open): it is closed and a new
-# one started, which usually works.
+# one started, which often works. No attempt waits longer for a session
+# that received nothing: none of those ever got video.
 MEDIA_WAIT = 6.0
 SESSION_ATTEMPTS = 3
-# The attempt on which go2rtc opens the encryption (DTLS) itself, instead of
-# waiting for the relay to open it: tried only after two sessions received
-# nothing, the journal tells whether it does better.
-DTLS_CLIENT_ATTEMPT = 3
 # Seconds an image of the live view waits for video: when the station renews
 # its session, the live stream restarts and briefly carries no video.
 LIVE_IMAGE_WAIT = 8.0
@@ -566,13 +563,10 @@ class CameraMedia:
         purpose: str,
         attempt: int,
     ) -> None:
-        """One session start; the last attempt waits for video without retry."""
+        """One session start; after the last attempt, no other one follows."""
         entry = self._journal.session(station.id, purpose)
         if attempt > 1:
             entry.update(attempt=attempt)
-        dtls_client = attempt == DTLS_CLIENT_ATTEMPT
-        if dtls_client:
-            entry.update(encryption="go2rtc")
         # The state of the cloud connection when the session starts.
         entry.update(cloud_connected=self._runtime.connected)
         if self._last_rx is not None:
@@ -583,7 +577,7 @@ class CameraMedia:
         retry = attempt < SESSION_ATTEMPTS
         try:
             await self._async_start_session(
-                station, viewer, wait_video, entry, watch, retry, dtls_client
+                station, viewer, wait_video, entry, watch, retry
             )
         except NoMediaError as err:
             self._close_entry(entry, watch, "no_media", detail=str(err))
@@ -606,12 +600,6 @@ class CameraMedia:
         if wait_video:
             result = "video"
         self._close_entry(entry, watch, result)
-        if dtls_client:
-            # Each one tells whether the relay does better this way.
-            _LOGGER.warning(
-                "Camera session worked with the encryption opened by go2rtc: %s",
-                entry.as_dict(),
-            )
 
     def _close_entry(
         self, entry: SessionEntry, watch: SessionWatch, result: str, **fields: Any
@@ -644,7 +632,6 @@ class CameraMedia:
         entry: SessionEntry,
         watch: SessionWatch,
         retry: bool = False,
-        dtls_client: bool = False,
     ) -> None:
         bridge = self._bridge
         assert bridge is not None
@@ -659,7 +646,7 @@ class CameraMedia:
         async def negotiate(offer: str) -> str:
             """Push each session of the live view, and note the renewals."""
             nonlocal negotiations
-            answer = await bridge.async_ingest(offer, dtls_client=dtls_client)
+            answer = await bridge.async_ingest(offer)
             negotiations += 1
             entry.update(negotiations=negotiations)
             if negotiations > 1:
@@ -715,17 +702,24 @@ class CameraMedia:
     async def _async_wait_video(
         bridge: Go2RtcBridge, watch: SessionWatch, retry: bool
     ) -> None:
-        """Wait for the video; with ``retry``, give up early if nothing came."""
-        if not retry or MEDIA_WAIT >= VIDEO_TIMEOUT:
+        """Wait for the video, giving up early when nothing at all came.
+
+        With ``retry`` another session follows (NoMediaError); without, the
+        failure is the final one.
+        """
+        if MEDIA_WAIT >= VIDEO_TIMEOUT:
             await bridge.async_wait_video(VIDEO_TIMEOUT, watch=watch)
             return
         try:
             await bridge.async_wait_video(MEDIA_WAIT, watch=watch)
         except Go2RtcError as err:
-            if not watch.media:
+            if watch.media:
+                # Media but no video yet: the session works, give it its time.
+                await bridge.async_wait_video(VIDEO_TIMEOUT - MEDIA_WAIT, watch=watch)
+            elif retry:
                 raise NoMediaError(str(err)) from err
-            # Media but no video yet: the session works, give it its time.
-            await bridge.async_wait_video(VIDEO_TIMEOUT - MEDIA_WAIT, watch=watch)
+            else:
+                raise
 
     async def _async_watch(self, live: Any, renew: bool) -> None:
         """Stop when the session ends, or when renewing it failed."""
