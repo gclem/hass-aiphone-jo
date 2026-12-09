@@ -14,6 +14,8 @@ All notable changes to this integration.
   full 20 seconds after receiving nothing, none got video. An image or live
   view that cannot be served now fails after about 40 seconds, instead of
   52 to 60 on 0.4.23.
+- The bridge tests also run against go2rtc 1.10.0, the version shipped with
+  Home Assistant from 2026.12.1 (they only ran against 1.9.15).
 
 ## 0.4.23
 
