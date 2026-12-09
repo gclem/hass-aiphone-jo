@@ -46,23 +46,22 @@ automation:
 ## No video received
 
 A camera image or live view starts a monitoring session, pushes it into
-go2rtc, then waits for video: 20 seconds once something arrived.
+go2rtc, then waits 20 seconds for video.
 
 When nothing at all reached go2rtc 6 seconds after it answered (no track,
-no byte), the session is closed and a new one started, twice at most: when
-the video comes, its first packets arrive 1 to 4 seconds after the answer,
-and a session that received nothing by then never does. This happens at
+no byte), the session is closed and a new one started, once: when the video
+comes, its first packets arrive 1 to 5 seconds after the answer. The new
+session gets the whole 20 seconds. Sessions that receive nothing happen at
 random with some installations, from one session in six to most of them
 depending on the day, while the Aiphone cloud reports the session as fine;
 the cause is not known. Each one is logged as a warning (`Camera session
 received nothing, starting another one`) and kept in the diagnostics with
-the outcome `no_media`. The third session gives up after the same 6
-seconds, with the outcome `no_video`: an image or live view that cannot be
-served fails about 40 seconds after it was asked for.
+the outcome `no_media`.
 
-Version 0.4.23 had go2rtc open the encryption (DTLS) of the third session
-itself (`encryption: go2rtc` in its records). It did no better (1 session
-in 6 got video in the report of #60) and was removed in 0.4.24.
+Version 0.4.23 started a third session, in which go2rtc opened the
+encryption (DTLS) itself (`encryption: go2rtc` in its records). It did no
+better (1 such session in 6 got video in the report of #60) and was removed
+in 0.4.24.
 
 When the video still does not come, the `camera_failed` problem says how far
 the session got, for example:
@@ -116,11 +115,11 @@ problem. The journal is stored privately and survives a restart of Home
 Assistant: records from before the last restart are marked `before_restart`.
 
 **`camera_sessions`:** the last 60 session starts. For each: the station,
-what it was for (`image`, `live_view`, `command`), the `attempt` (2 and 3
-for the sessions started again after ones that received nothing), the
-`encryption` (`go2rtc`, only in records of third sessions made by 0.4.23),
-the outcome (`video`, `no_media`, `no_video`, `negotiated`, `interrupted`,
-`failed: …`) and its steps, in seconds after the start:
+what it was for (`image`, `live_view`, `command`), the `attempt` (2 for the
+session started again after one that received nothing; 3 and `encryption:
+go2rtc` only in records made by 0.4.23), the outcome (`video`, `no_media`,
+`no_video`, `negotiated`, `interrupted`, `failed: …`) and its steps, in
+seconds after the start:
 
 | Field | Step |
 | --- | --- |

@@ -86,13 +86,14 @@ FOLLOWED_SESSIONS = 20
 
 VIDEO_TIMEOUT = 20.0
 # Seconds a new session gets for its first media. When the station's video
-# comes, the first packets reach go2rtc 1 to 4 seconds after its answer; a
-# session that received nothing by then never does (the relay sends nothing
-# through it, while the Aiphone cloud keeps it open): it is closed and a new
-# one started, which often works. No attempt waits longer for a session
-# that received nothing: none of those ever got video.
+# comes, the first packets reach go2rtc 1 to 4 seconds after its answer (4.7
+# seconds seen once, with a station slow to accept); in the sessions on
+# record, one that had received nothing by then never did (the relay sends
+# nothing through it, while the Aiphone cloud keeps it open): it is closed
+# and a new one started, once. That last one gets the whole VIDEO_TIMEOUT,
+# for a station slower than those seen so far.
 MEDIA_WAIT = 6.0
-SESSION_ATTEMPTS = 3
+SESSION_ATTEMPTS = 2
 # Seconds an image of the live view waits for video: when the station renews
 # its session, the live stream restarts and briefly carries no video.
 LIVE_IMAGE_WAIT = 8.0
@@ -563,7 +564,7 @@ class CameraMedia:
         purpose: str,
         attempt: int,
     ) -> None:
-        """One session start; after the last attempt, no other one follows."""
+        """One session start; the last attempt waits for video without retry."""
         entry = self._journal.session(station.id, purpose)
         if attempt > 1:
             entry.update(attempt=attempt)
@@ -702,24 +703,17 @@ class CameraMedia:
     async def _async_wait_video(
         bridge: Go2RtcBridge, watch: SessionWatch, retry: bool
     ) -> None:
-        """Wait for the video, giving up early when nothing at all came.
-
-        With ``retry`` another session follows (NoMediaError); without, the
-        failure is the final one.
-        """
-        if MEDIA_WAIT >= VIDEO_TIMEOUT:
+        """Wait for the video; with ``retry``, give up early if nothing came."""
+        if not retry or MEDIA_WAIT >= VIDEO_TIMEOUT:
             await bridge.async_wait_video(VIDEO_TIMEOUT, watch=watch)
             return
         try:
             await bridge.async_wait_video(MEDIA_WAIT, watch=watch)
         except Go2RtcError as err:
-            if watch.media:
-                # Media but no video yet: the session works, give it its time.
-                await bridge.async_wait_video(VIDEO_TIMEOUT - MEDIA_WAIT, watch=watch)
-            elif retry:
+            if not watch.media:
                 raise NoMediaError(str(err)) from err
-            else:
-                raise
+            # Media but no video yet: the session works, give it its time.
+            await bridge.async_wait_video(VIDEO_TIMEOUT - MEDIA_WAIT, watch=watch)
 
     async def _async_watch(self, live: Any, renew: bool) -> None:
         """Stop when the session ends, or when renewing it failed."""

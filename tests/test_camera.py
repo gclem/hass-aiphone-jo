@@ -6,7 +6,6 @@ import asyncio
 import base64
 import logging
 import re
-import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1324,72 +1323,61 @@ async def test_session_without_media_is_started_again(
 
 
 @pytest.mark.usefixtures("media_wait")
-async def test_third_session_without_media_fails(
+async def test_second_session_without_media_fails(
+    hass: HomeAssistant,
+    camera_entry: MockConfigEntry,
+    client_holder: ClientHolder,
+    go2rtc: FakeGo2Rtc,
+) -> None:
+    """Only one new session: when it gets nothing either, the image fails."""
+    go2rtc.video = False
+    with pytest.raises(HomeAssistantError):
+        await _image(hass)
+    assert len(_client(client_holder).lives) == 2
+    results = [session["result"] for session in camera_entry.runtime_data.media.journal]
+    assert results == ["no_media", "no_video"]
+
+
+@pytest.mark.usefixtures("media_wait")
+async def test_second_session_waits_for_late_media(
     hass: HomeAssistant,
     camera_entry: MockConfigEntry,
     client_holder: ClientHolder,
     go2rtc: FakeGo2Rtc,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Three sessions at most, and the last gives up as early as the others."""
-    # Long enough to tell an attempt that waits for it from one that does not.
-    monkeypatch.setattr("custom_components.aiphone_jo.media.VIDEO_TIMEOUT", 30.0)
-    go2rtc.video = False
-    started = time.monotonic()
-    with pytest.raises(HomeAssistantError):
-        await _image(hass)
-    assert time.monotonic() - started < 10
-    assert len(_client(client_holder).lives) == 3
-    journal = camera_entry.runtime_data.media.journal
-    assert [session["result"] for session in journal] == [
-        "no_media",
-        "no_media",
-        "no_video",
-    ]
-    assert [session["end"] for session in journal] == [
-        "no_media",
-        "no_media",
-        "no_video",
-    ]
+    """The last session gets the whole wait: media that comes late is served."""
+    monkeypatch.setattr("custom_components.aiphone_jo.media.VIDEO_TIMEOUT", 2.0)
+    # Later than MEDIA_WAIT (0.1 s here), long before VIDEO_TIMEOUT.
+    go2rtc.media_delay = 0.3
+    assert await _image(hass) == JPEG
+    assert len(_client(client_holder).lives) == 2
+    first, second = camera_entry.runtime_data.media.journal
+    assert first["result"] == "no_media"
+    assert (second["result"], second["attempt"]) == ("video", 2)
 
 
 @pytest.mark.usefixtures("media_wait")
-async def test_third_session_is_like_the_others(
+async def test_sessions_are_negotiated_as_offered(
     hass: HomeAssistant,
     camera_entry: MockConfigEntry,
     client_holder: ClientHolder,
     go2rtc: FakeGo2Rtc,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """After two empty sessions, a third one is started, negotiated as offered."""
+    """Every session, the new one too: the offer and the answer go as they are."""
     client = _client(client_holder)
-    media = camera_entry.runtime_data.media
-    go2rtc.silent_sessions = 2
-    caplog.set_level(logging.WARNING)
+    go2rtc.silent_sessions = 1
     assert await _image(hass) == JPEG
-    assert len(client.lives) == 3
-    # Every session is pushed as the relay offered it, and the relay gets
-    # the answer of go2rtc as it is.
+    assert len(client.lives) == 2
+    # go2rtc gets the relay's offer, where either side may open the
+    # encryption, and the relay the answer of go2rtc, which waits for it.
     offers = [body for _, body in go2rtc.ingests]
     assert all("a=setup:actpass" in offer for offer in offers)
     answers = [live.answer or "" for live in client.lives]
     assert all("a=setup:passive" in answer for answer in answers)
     assert not any("a=setup:active" in answer for answer in answers)
-    first, second, third = media.journal
-    assert (third["result"], third["attempt"]) == ("video", 3)
-    assert not any("encryption" in session for session in (first, second, third))
-    assert list(third) == [key for key in SESSION_KEYS if key in third]
-    warnings = [
-        record.getMessage()
-        for record in caplog.records
-        if record.levelno == logging.WARNING and "Camera session" in record.getMessage()
-    ]
-    assert len(warnings) == 2
-    assert all(
-        warning.startswith("Camera session received nothing, starting another one")
-        for warning in warnings
-    )
-    assert media._logged_error is None
+    journal = camera_entry.runtime_data.media.journal
+    assert not any("encryption" in session for session in journal)
 
 
 @pytest.mark.usefixtures("media_wait")
