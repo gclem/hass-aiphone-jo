@@ -2,7 +2,7 @@
 
 All notable changes to this integration.
 
-## Unreleased
+## 0.4.25
 
 - New option **Count the packets of camera sessions**, off by default, for
   the reports about sessions that receive nothing (#60). While a session
