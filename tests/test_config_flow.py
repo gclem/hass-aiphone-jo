@@ -22,6 +22,7 @@ from custom_components.aiphone_jo.const import (
     CONF_GO2RTC_USERNAME,
     CONF_IMAGE_REFRESH,
     CONF_MONITOR,
+    CONF_PACKET_PROBE,
     CONF_RING_SNAPSHOT,
     CONF_STATION,
     CONF_STATIONS,
@@ -812,6 +813,28 @@ async def test_options_without_stations(
         CONF_CALL_TALK: False,
         CONF_RING_SNAPSHOT: False,
     }
+
+
+async def test_options_packet_probe(
+    hass: HomeAssistant, config_entry: MockConfigEntry
+) -> None:
+    """The packet probe is off, and only kept in the options while enabled."""
+    base = {CONF_STATION: "101", CONF_IMAGE_REFRESH: 30}
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    assert CONF_PACKET_PROBE not in result["data_schema"]({})
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**base, CONF_PACKET_PROBE: True}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert config_entry.options[CONF_PACKET_PROBE] is True
+    # Shown enabled the next time; turned off, it leaves the options.
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    assert result["data_schema"]({})[CONF_PACKET_PROBE] is True
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**base, CONF_PACKET_PROBE: False}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert CONF_PACKET_PROBE not in config_entry.options
 
 
 async def test_options_go2rtc_url(

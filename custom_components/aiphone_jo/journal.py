@@ -53,7 +53,8 @@ LOG_LINE = 400
 # Fields of a session, in the order of its steps: context at the start, lock
 # and stream ready, offer received from the relay, answered by go2rtc,
 # session negotiated, what go2rtc saw of it, first video packets, first image,
-# then how it ended, and what happened meanwhile.
+# then how it ended, what the packet probe counted on the wire when it is
+# enabled, and what happened meanwhile.
 SESSION_KEYS = (
     "station_id",
     "purpose",
@@ -86,6 +87,8 @@ SESSION_KEYS = (
     "end",
     "ended_s",
     "timeline",
+    "probe",
+    "wire",
     "signals",
     "signals_dropped",
     "events",

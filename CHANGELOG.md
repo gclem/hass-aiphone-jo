@@ -2,6 +2,19 @@
 
 All notable changes to this integration.
 
+## Unreleased
+
+- New option **Count the packets of camera sessions**, off by default, for
+  the reports about sessions that receive nothing (#60). While a session
+  starts, it counts, on the machine running Home Assistant, the UDP packets
+  exchanged with the Aiphone relay: connection checks, each step of the
+  opening of the encryption, alerts, media. The session journal of the
+  diagnostics gets two fields, `probe` and `wire`: kinds, directions and
+  times only, no content and no address. It only listens and changes
+  nothing in how a session starts. It needs Linux and the right to listen
+  to the network; otherwise the journal says why it could not listen. See
+  "Packets on the wire" in `docs/problems.md`.
+
 ## 0.4.24
 
 - The camera goes back to what 0.4.22 did: a session that receives nothing

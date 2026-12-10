@@ -21,7 +21,12 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.aiphone_jo.const import CONF_IMAGE_REFRESH, CONF_STATION, DOMAIN
+from custom_components.aiphone_jo.const import (
+    CONF_IMAGE_REFRESH,
+    CONF_PACKET_PROBE,
+    CONF_STATION,
+    DOMAIN,
+)
 from custom_components.aiphone_jo.journal import SESSION_KEYS, VIEWER_KEYS
 from custom_components.aiphone_jo.media import (
     CAMERA_BUSY,
@@ -30,6 +35,7 @@ from custom_components.aiphone_jo.media import (
     STATION_BUSY,
     CameraActivity,
 )
+from custom_components.aiphone_jo.probe import PacketProbe, ProbeUnavailable
 from custom_components.aiphone_jo.vendor.aiphone_jo import (
     AiphoneJoError,
     MessageEvent,
@@ -44,6 +50,7 @@ from custom_components.aiphone_jo.vendor.aiphone_jo import (
 
 from .conftest import ClientHolder, FakeClient, until
 from .fake_go2rtc import JPEG, VIEWER_ANSWER, VIEWER_CANDIDATE, FakeGo2Rtc
+from .fake_wire import HOME4, RELAY4, RTP, Wire, handshake, record, stun, udp4
 
 CAMERA = "camera.aiphone_jo_1mdw_camera"
 BACK_CAMERA = "camera.aiphone_jo_1mdw_back_camera"
@@ -1491,3 +1498,174 @@ async def test_viewer_sending_followed(
     assert viewer["sent_at_close"] == "no viewer"
     assert 0 <= viewer["sent_s"] <= viewer["closed_s"]
     assert not media._viewer_follows
+
+
+OPEN_CAPTURE = "custom_components.aiphone_jo.probe.open_capture"
+
+
+@pytest.fixture
+async def probed_entry(
+    hass: HomeAssistant,
+    go2rtc: FakeGo2Rtc,
+    config_entry: MockConfigEntry,
+    client_holder: ClientHolder,
+) -> MockConfigEntry:
+    """Loaded entry with the packet probe enabled."""
+    hass.config_entries.async_update_entry(
+        config_entry, options={CONF_PACKET_PROBE: True}
+    )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    return config_entry
+
+
+def _kinds(session: dict[str, Any]) -> list[str]:
+    """What the probe counted, without the times."""
+    return [line.split(" s ", 1)[1] for line in session["wire"]]
+
+
+async def test_packet_probe_is_off_by_default(
+    hass: HomeAssistant, camera_entry: MockConfigEntry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the option, no socket is opened and the journal says nothing."""
+    opened: list[Any] = []
+    monkeypatch.setattr(OPEN_CAPTURE, opened.append)
+    assert await _image(hass) == JPEG
+    (session,) = camera_entry.runtime_data.media.journal
+    assert opened == []
+    assert not {"probe", "wire"} & set(session)
+
+
+async def test_packet_probe_in_the_journal(
+    hass: HomeAssistant, probed_entry: MockConfigEntry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the option, what the start exchanged with the relay is in the journal."""
+    wire = Wire()
+
+    def opener(addresses: list[bytes]) -> Any:
+        opened = wire.open(addresses)
+        wire.send(
+            udp4(HOME4, RELAY4, stun(0x0001)),
+            udp4(RELAY4, HOME4, stun(0x0101)),
+            udp4(RELAY4, HOME4, record(22, 0, handshake(1))),
+            udp4(HOME4, RELAY4, record(22, 0, handshake(2) + handshake(14))),
+            udp4(
+                RELAY4, HOME4, record(22, 0, handshake(16)) + record(22, 1, bytes(48))
+            ),
+            udp4(HOME4, RELAY4, record(22, 1, bytes(48))),
+            udp4(RELAY4, HOME4, RTP),
+            udp4(RELAY4, HOME4, RTP),
+        )
+        return opened
+
+    monkeypatch.setattr(OPEN_CAPTURE, opener)
+    try:
+        assert await _image(hass) == JPEG
+        (session,) = probed_entry.runtime_data.media.journal
+        # Only the relay of the offer is listened to, and only while starting.
+        assert wire.opened == [[RELAY4]]
+        assert wire.reader.fileno() == -1
+        assert session["result"] == "video"
+        assert session["probe"] == "listened"
+        assert _kinds(session) == [
+            "out stun request",
+            "in stun response",
+            "in dtls client_hello",
+            "out dtls server_hello",
+            "out dtls server_hello_done",
+            "in dtls client_key_exchange",
+            "in dtls finished",
+            "out dtls finished",
+            "in media (2 until 0.0 s)",
+        ]
+        assert list(session) == [key for key in SESSION_KEYS if key in session]
+        # Kinds, directions and times only: never an address.
+        assert not re.search(r"\d+\.\d+\.\d+\.\d+", str(session["wire"]))
+    finally:
+        wire.close()
+
+
+async def test_packet_probe_that_cannot_listen(
+    hass: HomeAssistant, probed_entry: MockConfigEntry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A probe that cannot listen says why, and the session starts the same."""
+
+    def refused(addresses: list[bytes]) -> Any:
+        raise ProbeUnavailable("not permitted")
+
+    monkeypatch.setattr(OPEN_CAPTURE, refused)
+    assert await _image(hass) == JPEG
+    (session,) = probed_entry.runtime_data.media.journal
+    assert session["result"] == "video"
+    assert session["probe"] == "unavailable: not permitted"
+    assert "wire" not in session
+
+
+async def test_packet_probe_failure_never_stops_a_session(
+    hass: HomeAssistant, probed_entry: MockConfigEntry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever breaks in the probe, the session starts and the journal goes on."""
+
+    def broken(offer: str) -> PacketProbe:
+        raise RuntimeError("example")
+
+    monkeypatch.setattr(PacketProbe, "listen", broken)
+    assert await _image(hass) == JPEG
+    (session,) = probed_entry.runtime_data.media.journal
+    assert session["result"] == "video"
+    assert not {"probe", "wire"} & set(session)
+
+
+@pytest.mark.usefixtures("media_wait")
+async def test_packet_probe_follows_each_session(
+    hass: HomeAssistant,
+    probed_entry: MockConfigEntry,
+    go2rtc: FakeGo2Rtc,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session that received nothing and the one started again: one count each."""
+    wires: list[Wire] = []
+
+    def opener(addresses: list[bytes]) -> Any:
+        wire = Wire()
+        wires.append(wire)
+        opened = wire.open(addresses)
+        wire.send(udp4(HOME4, RELAY4, stun(0x0001)), udp4(RELAY4, HOME4, stun(0x0101)))
+        if len(wires) == 2:
+            wire.send(udp4(RELAY4, HOME4, RTP))
+        return opened
+
+    monkeypatch.setattr(OPEN_CAPTURE, opener)
+    go2rtc.silent_sessions = 1
+    try:
+        assert await _image(hass) == JPEG
+        first, second = probed_entry.runtime_data.media.journal
+        assert (first["result"], second["result"]) == ("no_media", "video")
+        assert _kinds(first) == ["out stun request", "in stun response"]
+        assert _kinds(second) == ["out stun request", "in stun response", "in media"]
+        assert [wire.reader.fileno() for wire in wires] == [-1, -1]
+    finally:
+        for wire in wires:
+            wire.close()
+
+
+async def test_packet_probe_closed_on_unload(
+    hass: HomeAssistant,
+    probed_entry: MockConfigEntry,
+    go2rtc: FakeGo2Rtc,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unloading while a session starts leaves no socket open."""
+    wire = Wire()
+    monkeypatch.setattr(OPEN_CAPTURE, wire.open)
+    go2rtc.video = False
+    try:
+        image = hass.async_create_task(_image(hass))
+        await until(lambda: bool(wire.opened))
+        assert wire.reader.fileno() != -1
+        assert await hass.config_entries.async_unload(probed_entry.entry_id)
+        assert wire.reader.fileno() == -1
+        with pytest.raises(HomeAssistantError):
+            await image
+    finally:
+        wire.close()
