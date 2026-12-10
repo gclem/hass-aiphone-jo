@@ -327,6 +327,28 @@ async def test_next_session_on_same_stream(bridge: Go2RtcBridge) -> None:
         await asyncio.sleep(1)
 
 
+async def test_relay_lists_no_video_without_a_viewer(bridge: Go2RtcBridge) -> None:
+    """go2rtc only feeds the relay while a viewer reads it.
+
+    Without one, the relay lists no session although the stream it relays
+    receives video: waiting for the relay's video fails, with the message of
+    the images asked while a session was kept without a viewer (#60).
+    """
+    assert await bridge.async_relay_supported()
+    await bridge.async_ensure_stream()
+    await bridge.async_ensure_relay()
+    relay = await _relay(bridge)
+    try:
+        await bridge.async_wait_video(15)
+        with pytest.raises(Go2RtcError) as err:
+            await bridge.async_wait_video(3, stream=bridge.relay)
+        message = str(err.value)
+        assert message.startswith("No video received (no pushed session; never seen")
+        assert message.endswith("; no offer pushed)"), message
+    finally:
+        await relay.close()
+
+
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg is not installed")
 async def test_reset_stream_drops_the_previous_session(bridge: Go2RtcBridge) -> None:
     """Emptying the stream drops a session still pushing; the next one works (#45).
