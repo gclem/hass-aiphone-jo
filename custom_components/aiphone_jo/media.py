@@ -1212,6 +1212,14 @@ class CameraMedia:
             try:
                 if self.live_on(station.id):
                     stream = self._viewer_stream
+                    if stream == bridge.relay and not self._viewers:
+                        # go2rtc only feeds the relay while a viewer reads it.
+                        # In a session kept without one (for a viewer coming
+                        # back, for the next commands), its video never comes:
+                        # waiting for it held the lock, and a viewer coming
+                        # back meanwhile waited behind it.
+                        _LOGGER.debug("Last camera image kept: nobody reads the relay")
+                        return self.cached_image(station.id)
                     await bridge.async_wait_video(LIVE_IMAGE_WAIT, stream=stream)
                     image = await bridge.async_frame(stream)
                 else:
