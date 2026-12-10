@@ -117,7 +117,8 @@
           "go2rtc_password": "go2rtc password (optional)",
           "ring_snapshot": "Snapshot on ring (experimental)",
           "call_answering": "Call answering (experimental)",
-          "call_talk": "Talk to the visitor (experimental)"
+          "call_talk": "Talk to the visitor (experimental)",
+          "packet_probe": "Count the packets of camera sessions (diagnostics)"
         },
         "data_description": {
           "station": "Used first by the output buttons, and shown by the Camera entity. The other entrance stations have their own camera entity.",
@@ -125,7 +126,8 @@
           "go2rtc_url": "Leave empty to use the go2rtc server run by Home Assistant (Home Assistant OS and Container). Set it for a Home Assistant Core installation or an external go2rtc, for example http://192.0.2.10:1984.",
           "ring_snapshot": "Captures an image of the visitor each time a station rings, without answering: the call keeps ringing on every phone. The image is shown by the Last visitor entity and the camera of that station, and linked in the aiphone_jo_ring event for notifications. Experimental: not yet validated on real hardware.",
           "call_answering": "Adds Answer, Hang up and Reject buttons and a call state sensor. When you answer, the live view of the camera of the station that rang shows and plays the visitor; to talk to the visitor, also enable the next option. Experimental: not yet validated on real hardware. A call is hung up automatically after 200 seconds, like in the official application.",
-          "call_talk": "With call answering, lets you talk to the visitor from the camera live view, with Home Assistant's two-way audio (a preview feature of recent versions). Needs the go2rtc server run by Home Assistant. Experimental: not yet validated on real hardware; disable it if answering fails."
+          "call_talk": "With call answering, lets you talk to the visitor from the camera live view, with Home Assistant's two-way audio (a preview feature of recent versions). Needs the go2rtc server run by Home Assistant. Experimental: not yet validated on real hardware; disable it if answering fails.",
+          "packet_probe": "For a problem report: while a camera session starts, counts the packets exchanged with the Aiphone relay (connection checks, steps of the encryption, media) and writes these counts to the diagnostics. It only listens, on the machine running Home Assistant, and keeps no content and no address. Needs Linux and the right to listen to the network; otherwise the diagnostics say why it could not listen. Leave it off unless you are asked for it."
         }
       }
     },

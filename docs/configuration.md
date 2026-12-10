@@ -57,6 +57,9 @@ Every error message says what to do. The most common cases:
   does not run go2rtc itself (Home Assistant Core installations).
 - **Snapshot on ring**, **call answering** and **talking to the visitor**,
   all disabled by default (see [Rings and calls](calls.md)).
+- **Count the packets of camera sessions**: a diagnostic, disabled by
+  default, to enable when a problem report asks for it (see
+  [Packets on the wire](problems.md#packets-on-the-wire)).
 
 Changes apply immediately, without restarting Home Assistant.
 

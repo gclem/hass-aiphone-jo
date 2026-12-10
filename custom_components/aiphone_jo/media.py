@@ -36,7 +36,13 @@ from homeassistant.helpers.event import async_call_later
 from webrtc_models import RTCIceCandidateInit
 
 from .api import Station
-from .const import CONF_CALL_TALK, CONF_IMAGE_REFRESH, DEFAULT_IMAGE_REFRESH, DOMAIN
+from .const import (
+    CONF_CALL_TALK,
+    CONF_IMAGE_REFRESH,
+    CONF_PACKET_PROBE,
+    DEFAULT_IMAGE_REFRESH,
+    DOMAIN,
+)
 from .go2rtc import (
     PLACEHOLDER_SOURCE,
     Go2RtcBridge,
@@ -56,6 +62,7 @@ from .journal import (
     SessionEntry,
     ViewerEntry,
 )
+from .probe import PacketProbe
 from .talk import SendOffer, TalkPath, TalkServer
 from .vendor.aiphone_jo import (
     AiphoneEvent,
@@ -259,6 +266,8 @@ class CameraMedia:
         self._viewer_follows: dict[str, asyncio.Task[None]] = {}
         # Renewal whose video is awaited: when it was negotiated, its number.
         self._renewal: tuple[float, int] | None = None
+        # Packets of the session being started, counted on the wire (option).
+        self._probe: PacketProbe | None = None
 
     # ------------------------------------------------------------ status
 
@@ -602,6 +611,32 @@ class CameraMedia:
             result = "video"
         self._close_entry(entry, watch, result)
 
+    def _listen(self, offer: str) -> None:
+        """Count the packets of this session start on the wire, when asked to.
+
+        The probe only listens: whatever happens to it, the session starts
+        the same.
+        """
+        if not self._runtime.entry.options.get(CONF_PACKET_PROBE, False):
+            return
+        try:
+            self._wire_fields()
+            self._probe = PacketProbe.listen(offer)
+        except Exception:
+            _LOGGER.debug("Packet probe not started", exc_info=True)
+
+    def _wire_fields(self, answered: float | None = None) -> dict[str, Any]:
+        """Stop the packet probe; what it counted, for the journal."""
+        probe, self._probe = self._probe, None
+        if probe is None:
+            return {}
+        try:
+            probe.close()
+            return probe.report(answered)
+        except Exception:
+            _LOGGER.debug("Packet probe not reported", exc_info=True)
+            return {}
+
     def _close_entry(
         self, entry: SessionEntry, watch: SessionWatch, result: str, **fields: Any
     ) -> None:
@@ -610,10 +645,13 @@ class CameraMedia:
             entry.mark("failed_s")
         bridge = self._bridge
         times = bridge.ingest_times() if bridge is not None else None
+        answered: float | None = None
         if times is not None and entry.since(times[0]) >= 0:
             fields.update(offer_s=entry.since(times[0]), answer_s=entry.since(times[1]))
+            answered = times[1]
         if watch.polls:
             fields.update(watch.as_dict())
+        fields.update(self._wire_fields(answered))
         entry.result(result, **fields)
         if result == "no_media":
             _LOGGER.warning(
@@ -647,6 +685,8 @@ class CameraMedia:
         async def negotiate(offer: str) -> str:
             """Push each session of the live view, and note the renewals."""
             nonlocal negotiations
+            if not negotiations:
+                self._listen(offer)
             answer = await bridge.async_ingest(offer)
             negotiations += 1
             entry.update(negotiations=negotiations)
@@ -892,6 +932,7 @@ class CameraMedia:
 
     async def async_shutdown(self) -> None:
         """Stop everything (unload)."""
+        self._wire_fields()
         self._users = 0
         self._call_session = None
         self._call_station = None

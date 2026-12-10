@@ -52,6 +52,7 @@ from .const import (
     CONF_GO2RTC_USERNAME,
     CONF_IMAGE_REFRESH,
     CONF_MONITOR,
+    CONF_PACKET_PROBE,
     CONF_RING_SNAPSHOT,
     CONF_STATION,
     CONF_STATIONS,
@@ -589,6 +590,9 @@ class AiphoneJoOptionsFlow(OptionsFlow):
                 options[CONF_STATION] = int(user_input[CONF_STATION])
             for key in (CONF_RING_SNAPSHOT, CONF_CALL_ANSWERING, CONF_CALL_TALK):
                 options[key] = bool(user_input.get(key, False))
+            # A diagnostic, only kept in the options while it is enabled.
+            if user_input.get(CONF_PACKET_PROBE):
+                options[CONF_PACKET_PROBE] = True
             if url := str(user_input.get(CONF_GO2RTC_URL) or "").strip():
                 options[CONF_GO2RTC_URL] = url
                 for key in (CONF_GO2RTC_USERNAME, CONF_GO2RTC_PASSWORD):
@@ -649,6 +653,10 @@ class AiphoneJoOptionsFlow(OptionsFlow):
                 schema[vol.Optional(key, default=current[key])] = selector
             else:
                 schema[vol.Optional(key)] = selector
+        if current.get(CONF_PACKET_PROBE):
+            schema[vol.Optional(CONF_PACKET_PROBE, default=True)] = BooleanSelector()
+        else:
+            schema[vol.Optional(CONF_PACKET_PROBE)] = BooleanSelector()
         return self.async_show_form(
             step_id="init", data_schema=vol.Schema(schema), errors=errors
         )
