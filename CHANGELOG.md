@@ -2,6 +2,23 @@
 
 All notable changes to this integration.
 
+## Unreleased
+
+- A camera opened again within seconds of being closed joins the session
+  kept for it at once. Opening a camera asks for its image, then for its
+  live view. While a session is kept without a viewer (5 seconds after the
+  last one left, 40 seconds after an output button), that image waited 8
+  seconds for video in the relay stream, which go2rtc only feeds while a
+  viewer reads it: the wait could not succeed, the session ended meanwhile
+  as unused, and the live view only started once the wait was over, on a
+  new session. Such an image is now answered at once with the last one. In
+  the reports of #60 this happened to the 2 images asked in that state
+  (02/12 and 10/12): they were answered after 8.0 and 8.1 seconds, and the
+  session of the live view started 7.9 and 7.8 seconds after the camera was
+  opened, in place of a session that had video.
+- The tests model go2rtc's relay as it behaved in those reports (no session
+  listed without a viewer), and a bridge test checks it on a real go2rtc.
+
 ## 0.4.24
 
 - The camera goes back to what 0.4.22 did: a session that receives nothing

@@ -681,8 +681,10 @@ async def test_command_session_keeps_other_cameras_waiting(
     assert await _image(hass, BACK_CAMERA) == JPEG
     await asyncio.sleep(0.1)  # Its refresh, in the background, opens nothing.
     assert [live.terminal for live in client.lives] == [102, 101]
-    # Its own station's image comes from the kept session.
-    assert await _image(hass) == JPEG
+    # Its own station's camera, which has no image yet, takes none from the
+    # kept session: nobody reads the relay, which go2rtc then does not feed.
+    with pytest.raises(HomeAssistantError):
+        await _image(hass)
     assert len(client.lives) == 2
 
 
@@ -891,6 +893,57 @@ async def test_webrtc_viewer_grace(
     assert len(client.lives) == 1
     await asyncio.sleep(0.6)
     assert not client.lives[0].exited.is_set()
+
+
+async def test_returning_viewer_is_not_delayed_by_an_image(
+    hass: HomeAssistant,
+    camera_entry: MockConfigEntry,
+    client_holder: ClientHolder,
+    go2rtc: FakeGo2Rtc,
+    hass_ws_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A camera opened again joins the kept session at once, image or not.
+
+    Opening a camera asks for its image, then for its live view. While the
+    session is kept after its last viewer left, nothing reads the relay and
+    go2rtc lists no video in it: the image waited for that video in vain,
+    the session ended meanwhile as unused, and the live view only started
+    once the wait was over, on a new session (report of #60).
+    """
+    monkeypatch.setattr("custom_components.aiphone_jo.media.VIEWER_GRACE", 1.0)
+    monkeypatch.setattr("custom_components.aiphone_jo.media.LIVE_IMAGE_WAIT", 2.0)
+    monkeypatch.setattr("custom_components.aiphone_jo.media.CACHED_IMAGE_WAIT", 2.0)
+    client = _client(client_holder)
+    media = camera_entry.runtime_data.media
+    assert await _image(hass) == JPEG
+    ws = await hass_ws_client(hass)
+    first = await _offer(ws)
+    await _events(ws, 3)
+    await ws.send_json_auto_id({"type": "unsubscribe_events", "subscription": first})
+    await ws.receive_json()
+    await until(lambda: go2rtc.viewers_open == 0)
+    assert media.live_on(101)
+    frames = list(go2rtc.frames)
+
+    image = hass.async_create_task(_image(hass))
+    await asyncio.sleep(0.05)
+    await _offer(ws)
+    await _events(ws, 3)
+    # The session kept for a returning viewer is the one it watches.
+    assert [live.terminal for live in client.lives] == [101, 101]
+    assert not client.lives[1].exited.is_set()
+    viewer = media._journal.viewers()[-1]
+    assert (viewer["session"], viewer["result"]) == ("joined", "watching")
+    assert viewer["ready_s"] < 1.0
+    # The image is the last one, answered at once: none is read from a relay
+    # that no viewer feeds.
+    assert await image == JPEG
+    request = media._journal.image_requests()[-1]
+    assert request["answer"] == "cached"
+    assert request["took_s"] < 1.0
+    assert go2rtc.frames == frames
+    assert "last_error" not in media._journal.images()["101"]
 
 
 async def test_webrtc_viewer_leaves_while_starting(

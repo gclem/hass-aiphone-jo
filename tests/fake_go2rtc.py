@@ -195,12 +195,23 @@ class FakeGo2Rtc:
             for source in self.streams.get(name, [])
         )
 
+    def _listed(self, name: str) -> bool:
+        """True when go2rtc lists a session in the stream.
+
+        Like go2rtc, the source of a relay only runs while a viewer reads the
+        relay: without one, the relay lists no session and no video, even
+        while the stream it relays receives one.
+        """
+        if name in self.pushed:
+            return True
+        return self._live(name) and self.stream_viewers.get(name, 0) > 0
+
     async def _get_streams(self, request: web.Request) -> web.Response:
         name = request.query["src"]
         if name not in self.streams:
             return web.Response(status=404)
         producers: list[dict[str, Any]] = [{"url": url} for url in self.streams[name]]
-        if self._live(name):
+        if self._listed(name):
             receivers: list[dict[str, Any]] = []
             if self._silent or time.monotonic() - self._pushed_at < self.media_delay:
                 pass
