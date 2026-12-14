@@ -30,6 +30,7 @@ from .journal import async_remove_journal_store
 from .media import ISSUES
 from .names import async_get_station_namer
 from .notify import async_notify_manual_removal
+from .relay_publisher import RelayPublishers
 from .services import async_setup_services
 from .sessions import SessionHistory, async_remove_sessions_store
 from .snapshot import async_remove_store
@@ -77,7 +78,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: AiphoneJoConfigEntry) ->
         raise _auth_failed("invalid_credentials") from err
 
     session = async_get_clientsession(hass)
-    client = AiphoneJoClient(credentials, session=session, ring_timeout=RING_TIMEOUT)
+    # Each monitoring session opens its publisher connection first, as the
+    # official app does.
+    publishers = RelayPublishers()
+    client = AiphoneJoClient(
+        credentials,
+        session=session,
+        ring_timeout=RING_TIMEOUT,
+        publisher_factory=publishers.create,
+    )
     # Sessions left open on the station before a restart are closed once
     # connected: the history is restored and recorded from the start.
     sessions = SessionHistory(hass, entry.entry_id)
@@ -119,6 +128,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AiphoneJoConfigEntry) ->
     namer = await async_get_station_namer(hass)
     runtime = AiphoneJoRuntime(hass, entry, client, stations, namer)
     runtime.sessions = sessions
+    runtime.publishers = publishers
     entry.async_on_unload(remove_sessions_listener)
     entry.runtime_data = runtime
     runtime.health.async_start()

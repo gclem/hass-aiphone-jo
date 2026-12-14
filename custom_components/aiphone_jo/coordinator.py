@@ -20,6 +20,7 @@ from .go2rtc import Go2RtcError
 from .health import PROBLEM_COMMAND_FAILED, Health, describe
 from .media import CameraMedia
 from .names import StationNamer
+from .relay_publisher import RelayPublishers
 from .sessions import SessionHistory
 from .snapshot import RingSnapshots
 from .vendor.aiphone_jo import (
@@ -105,6 +106,8 @@ class AiphoneJoRuntime:
         self._remove_listener = client.add_listener(self._handle_event)
         # Set by the setup, which records the sessions before connecting.
         self.sessions: SessionHistory | None = None
+        # Set by the setup: publisher connections of the sessions.
+        self.publishers: RelayPublishers | None = None
 
     @property
     def connected(self) -> bool:

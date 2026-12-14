@@ -58,7 +58,15 @@ def test_manifest_requirements_skip_home_assistant_core_packages() -> None:
     """Dependencies shipped by Home Assistant core are not required again."""
     deps = ["aiohttp>=3.9", "aiomqtt>=2.3", "cryptography>=42", "ifaddr>=0.2"]
 
-    assert rt.manifest_requirements(deps) == ["aiomqtt>=2.3"]
+    assert rt.manifest_requirements(deps) == ["aiomqtt>=2.3", "aiortc>=1.15"]
+
+
+def test_manifest_requirements_keep_the_integration_ones() -> None:
+    """aiortc stays required whatever the library declares (media extra)."""
+    assert rt.manifest_requirements(["aiortc>=1.0", "aiomqtt>=2.3"]) == [
+        "aiomqtt>=2.3",
+        "aiortc>=1.15",
+    ]
 
 
 def test_release_changelog_promotes_unreleased() -> None:
@@ -157,7 +165,10 @@ def test_sync_lib(
     assert _sync(sdist, f"v{new}") == 0
 
     manifest = json.loads(rt.MANIFEST.read_text())
-    assert manifest == {"version": expected, "requirements": ["aiomqtt>=2.4"]}
+    assert manifest == {
+        "version": expected,
+        "requirements": ["aiomqtt>=2.4", "aiortc>=1.15"],
+    }
     assert "# new" in (rt.VENDORED_PACKAGE / "__init__.py").read_text()
     info = rt.parse_vendored_version(rt.VENDORED_VERSION.read_text())
     assert info == {"version": new, "sha": SHA}

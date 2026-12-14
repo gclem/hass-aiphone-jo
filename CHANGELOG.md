@@ -2,6 +2,21 @@
 
 All notable changes to this integration.
 
+## Unreleased
+
+- Camera sessions now open the way the official Aiphone app opens them
+  (#60). The app does not send a placeholder offer when it asks the relay
+  for a session: it sends a real one, then completes the connection checks
+  and the opening of the encryption with the relay's answer, within 13
+  seconds, before asking the station for its video. The integration now does
+  the same, then goes on as before (the video still comes through go2rtc).
+  If that connection fails, the station is not asked, as in the app. The
+  session journal of the diagnostics gets a `publisher` field: durations,
+  number of local candidates, states, no address.
+- Requires the `aiortc` package (installed by Home Assistant) and Home
+  Assistant 2025.12 or later: older versions pin package versions aiortc
+  cannot use.
+
 ## 0.4.25
 
 - New option **Count the packets of camera sessions**, off by default, for

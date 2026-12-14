@@ -2,8 +2,10 @@
 
 Behaviour:
 
-* door release: ``STA_RELAY_REQ`` (30001, synthetic SDP) -> ``MNT_REQ`` (23021,
-  RSLT 200) -> ``UNLOCK_REQ`` 26021 / ``OUT_OPTION_REQ`` 26121 -> teardown
+* door release: ``STA_RELAY_REQ`` (30001, synthetic SDP, or with
+  ``publisher_factory`` a real publisher connection completed first, as the
+  official app does) -> ``MNT_REQ`` (23021, RSLT 200) -> ``UNLOCK_REQ`` 26021 /
+  ``OUT_OPTION_REQ`` 26121 -> teardown
   ``LEAVE_USER_REQ`` (30031) then ``DISCNCT_REQ`` (23003). Outside a
   monitoring session the station ignores the door commands;
 * the station closes monitoring by itself ~60 s after monitor_req (23003): the
@@ -26,7 +28,7 @@ from collections.abc import Awaitable, Callable, Generator, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Protocol, Self
 
 import aiohttp
 
@@ -53,6 +55,7 @@ from .exceptions import (
     InvalidInputError,
     MediaUnavailableError,
     NotConnectedError,
+    PublisherError,
     ResponseTimeoutError,
     SessionError,
     StationBusyError,
@@ -105,6 +108,29 @@ _MAX_CALL_SIGNALS = 20
 RECONNECT_DELAYS = (5.0, 10.0, 30.0, 60.0, 120.0, 300.0)
 
 Listener = Callable[[AiphoneEvent], None]
+
+
+class RelayPublisher(Protocol):
+    """Publisher connection sent with ``STA_RELAY_REQ`` (30001), as the official app does.
+
+    :meth:`offer` returns the complete SDP offer (ICE gathering finished);
+    :meth:`connect` applies the relay's answer (``STA_RELAY_REP`` 31001) and
+    returns once ICE and DTLS completed, or raises; :meth:`close` releases it.
+    ``trace`` (a dict, optional) is exposed as :attr:`RelaySession.publisher_trace`.
+    See :class:`aiphone_jo.publisher.AiortcRelayPublisher`.
+    """
+
+    async def offer(self) -> str:
+        """Return the SDP offer sent with ``STA_RELAY_REQ``."""
+
+    async def connect(self, answer: str) -> None:
+        """Apply the relay's answer and wait for ICE then DTLS."""
+
+    async def close(self) -> None:
+        """Release the connection (idempotent)."""
+
+
+PublisherFactory = Callable[[], RelayPublisher]
 
 
 @dataclass(slots=True)
@@ -181,6 +207,10 @@ class RelaySession:
         self.active = True
         self.ended_by: SessionEndedBy | None = None
         self._released = False
+        # Monitoring only: publisher connection of STA_RELAY_REQ (see
+        # AiphoneJoClient.publisher_factory) and what it did.
+        self.publisher: RelayPublisher | None = None
+        self.publisher_trace: dict[str, Any] | None = None
 
     async def __aenter__(self) -> Self:
         return self
@@ -307,11 +337,26 @@ class RelaySession:
     def _mark_ended(self, by: SessionEndedBy) -> None:
         self.active = False
         self.ended_by = by
+        self._drop_publisher()
 
     def _release(self) -> None:
+        self._drop_publisher()
         if not self._released:
             self._released = True
             self._client._release_session(self)
+
+    def _drop_publisher(self) -> None:
+        # The publisher connection lives as long as the session.
+        publisher, self.publisher = self.publisher, None
+        if publisher is not None:
+            self._client._spawn(_close_publisher(publisher))
+
+
+async def _close_publisher(publisher: RelayPublisher) -> None:
+    try:
+        await publisher.close()
+    except Exception:
+        _LOGGER.exception("Error while closing the relay publisher connection")
 
 
 class MonitorSession(RelaySession):
@@ -573,6 +618,7 @@ class AiphoneJoClient:
         ring_timeout: float = CALL_RING_TIMEOUT,
         reconnect_delays: tuple[float, ...] = RECONNECT_DELAYS,
         camera_terminal: Terminal | int | None = None,
+        publisher_factory: PublisherFactory | None = None,
     ) -> None:
         if not credentials.send_topic:
             raise InvalidCredentialsError("send_topic is required to send commands.")
@@ -605,6 +651,9 @@ class AiphoneJoClient:
         self._broadcast_subscribed = False
         self._auth_failed = False
         self.camera_terminal = camera_terminal
+        # With a factory, every monitoring session opens a real publisher
+        # connection with STA_RELAY_REQ, as the official app does.
+        self.publisher_factory = publisher_factory
         self._camera_candidates: tuple[Terminal, ...] | None = None
         self._video_streams: list[Any] = []
 
@@ -977,13 +1026,26 @@ class AiphoneJoClient:
 
     async def _start_monitor(self, term_id: int, term_kind: int) -> MonitorSession:
         credentials = self._credentials
+        publisher = self.publisher_factory() if self.publisher_factory is not None else None
+        if publisher is None:
+            offer = build_synthetic_relay_sdp()
+        else:
+            try:
+                offer = await publisher.offer()
+            except BaseException as err:
+                await _close_publisher(publisher)
+                if isinstance(err, Exception) and not isinstance(err, AiphoneJoError):
+                    raise PublisherError(f"Publisher offer failed: {err}") from err
+                raise
         # A new session always gets a fresh CID, never an old one.
-        start = build_relay_request(
-            RelayCommand.STA_RELAY, credentials, sdp=build_synthetic_relay_sdp()
-        )
+        start = build_relay_request(RelayCommand.STA_RELAY, credentials, sdp=offer)
         cid = str(start.header["CID"])
         monitor = build_monitor_request(credentials, term_id, term_kind, cid)
         session = MonitorSession(self, cid, term_id, term_kind)
+        session.publisher = publisher
+        if publisher is not None:
+            trace = getattr(publisher, "trace", None)
+            session.publisher_trace = trace if isinstance(trace, dict) else {}
         self._session = session
         self._new_record(session)
         reply = await self.request(start, cid=cid)
@@ -996,6 +1058,8 @@ class AiphoneJoClient:
                 rslt=_rslt(reply),
             )
         session._update_correlation(reply)
+        if publisher is not None:
+            await self._connect_publisher(session, publisher, reply)
         try:
             reply = await self.request(monitor, cid=cid, timeout=self._monitor_reply_timeout)
         except (ResponseTimeoutError, asyncio.CancelledError) as err:
@@ -1029,6 +1093,40 @@ class AiphoneJoClient:
         session._update_correlation(reply)
         self._set_status(cid, SessionStatus.ACTIVE, cor_cli_id=session.cor_cli_id)
         return session
+
+    async def _connect_publisher(
+        self, session: MonitorSession, publisher: RelayPublisher, reply: Message
+    ) -> None:
+        # The app completes ICE then DTLS with the relay's answer before
+        # MNT_REQ; on failure it clears its queue, so MNT_REQ is never sent.
+        # The station knows nothing of the session yet: only the relay room
+        # is left (LEAVE_USER_REQ), as after a refused MNT_REQ.
+        answer = body(reply).get("SDP")
+        try:
+            if not isinstance(answer, str) or not answer or len(answer) > MAX_SDP_LENGTH:
+                raise PublisherError("STA_RELAY_REP without SDP answer.")
+            await publisher.connect(answer)
+        except BaseException as err:
+            session._mark_ended(SessionEndedBy.CLIENT)
+            with contextlib.suppress(AiphoneJoError):
+                await self.publish(
+                    build_relay_request(
+                        RelayCommand.LEAVE_USER,
+                        self._credentials,
+                        cid=session.cid,
+                        cor_cli_id=session.cor_cli_id,
+                    )
+                )
+            if isinstance(err, asyncio.CancelledError):
+                self._set_status(session.cid, SessionStatus.ABANDONED, "publisher given up")
+                raise
+            self._set_status(
+                session.cid, SessionStatus.REFUSED, f"publisher: {err}", session.cor_cli_id
+            )
+            _LOGGER.info("Monitoring session %s not started: publisher %s", session.cid[-20:], err)
+            if isinstance(err, Exception) and not isinstance(err, AiphoneJoError):
+                raise PublisherError(f"Publisher connection failed: {err}") from err
+            raise
 
     async def open_door(
         self,

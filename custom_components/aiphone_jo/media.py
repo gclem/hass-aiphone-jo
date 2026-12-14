@@ -585,6 +585,8 @@ class CameraMedia:
         assert bridge is not None
         watch = bridge.watch()
         retry = attempt < SESSION_ATTEMPTS
+        # Only the publisher connection of this session goes in its entry.
+        self._publisher_trace()
         try:
             await self._async_start_session(
                 station, viewer, wait_video, entry, watch, retry
@@ -610,6 +612,14 @@ class CameraMedia:
         if wait_video:
             result = "video"
         self._close_entry(entry, watch, result)
+
+    def _publisher_trace(self) -> dict[str, Any] | None:
+        """What the last publisher connection did, once."""
+        publishers = getattr(self._runtime, "publishers", None)
+        if publishers is None:
+            return None
+        trace: dict[str, Any] | None = publishers.take_trace()
+        return trace
 
     def _listen(self, offer: str) -> None:
         """Count the packets of this session start on the wire, when asked to.
@@ -651,6 +661,8 @@ class CameraMedia:
             answered = times[1]
         if watch.polls:
             fields.update(watch.as_dict())
+        if (publisher := self._publisher_trace()) is not None:
+            fields.update(publisher=publisher)
         fields.update(self._wire_fields(answered))
         entry.result(result, **fields)
         if result == "no_media":

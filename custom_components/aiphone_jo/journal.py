@@ -51,7 +51,8 @@ SIGNALS = 40
 LOG_LINE = 400
 
 # Fields of a session, in the order of its steps: context at the start, lock
-# and stream ready, offer received from the relay, answered by go2rtc,
+# and stream ready, publisher connection opened with the session (as the
+# official app does), offer received from the relay, answered by go2rtc,
 # session negotiated, what go2rtc saw of it, first video packets, first image,
 # then how it ended, what the packet probe counted on the wire when it is
 # enabled, and what happened meanwhile.
@@ -68,6 +69,7 @@ SESSION_KEYS = (
     "cloud_connected",
     "cloud_rx_age_s",
     "request_s",
+    "publisher",
     "offer_s",
     "answer_s",
     "negotiated_s",

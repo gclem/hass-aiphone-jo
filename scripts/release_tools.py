@@ -25,6 +25,9 @@ CHANGELOG = ROOT / "CHANGELOG.md"
 VENDORED_VERSION_PATH = "custom_components/aiphone_jo/vendor/VENDORED_VERSION"
 
 HA_PROVIDED = frozenset({"aiohttp", "cryptography", "ifaddr"})
+# Needed by the integration itself (the library's ``media`` extra): the
+# publisher connection of each monitoring session, as the official app does.
+INTEGRATION_REQUIREMENTS = ("aiortc>=1.15",)
 
 UNRELEASED = "Unreleased"
 LEVELS = ("major", "minor", "patch")
@@ -147,11 +150,14 @@ def requirement_name(requirement: str) -> str:
 
 
 def manifest_requirements(dependencies: Iterable[str]) -> list[str]:
-    """Library dependencies that Home Assistant core does not provide."""
-    return sorted(
-        (dep for dep in dependencies if requirement_name(dep) not in HA_PROVIDED),
-        key=requirement_name,
-    )
+    """Library dependencies that Home Assistant core does not provide, and ours."""
+    own = {requirement_name(dep): dep for dep in INTEGRATION_REQUIREMENTS}
+    kept = [
+        dep
+        for dep in dependencies
+        if requirement_name(dep) not in HA_PROVIDED and requirement_name(dep) not in own
+    ]
+    return sorted([*kept, *own.values()], key=requirement_name)
 
 
 def changelog_versions(text: str) -> list[str]:

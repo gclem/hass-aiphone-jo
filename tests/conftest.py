@@ -355,6 +355,11 @@ class FakeLive:
                 self.cancelled = True
                 self.exited.set()
                 raise
+        # Like the library: the publisher connection of the session comes
+        # first (what it did is set by the test).
+        factory = self.client.kwargs.get("publisher_factory")
+        if factory is not None and self.client.publisher_trace is not None:
+            factory().trace.update(self.client.publisher_trace)
         if error := self.client.live_errors.get(self.terminal):
             raise error
         await self.renewed()
@@ -504,6 +509,8 @@ class FakeClient:
         # Session history (library): restored records and the current history.
         self.restored: list[Any] = []
         self.session_history: list[Any] = []
+        # What the publisher connection of each session did (None: no trace).
+        self.publisher_trace: dict[str, Any] | None = None
 
     def restore_sessions(self, records: Any) -> None:
         self.restored = list(records)
