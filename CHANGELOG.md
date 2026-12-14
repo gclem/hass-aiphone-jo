@@ -2,7 +2,7 @@
 
 All notable changes to this integration.
 
-## Unreleased
+## 0.4.26
 
 - Camera sessions now open the way the official Aiphone app opens them
   (#60). The app does not send a placeholder offer when it asks the relay
@@ -16,6 +16,7 @@ All notable changes to this integration.
 - Requires the `aiortc` package (installed by Home Assistant) and Home
   Assistant 2025.12 or later: older versions pin package versions aiortc
   cannot use.
+- Update the aiphone-jo library to 0.4.8.
 
 ## 0.4.25
 
