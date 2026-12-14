@@ -40,6 +40,7 @@ from custom_components.aiphone_jo.vendor.aiphone_jo import (
     AiphoneJoError,
     MessageEvent,
     Output,
+    PublisherError,
     SessionEndedBy,
     SessionEndedEvent,
     SessionRecord,
@@ -1722,3 +1723,43 @@ async def test_packet_probe_closed_on_unload(
             await image
     finally:
         wire.close()
+
+
+PUBLISHER_TRACE = {
+    "candidates": 2,
+    "answer_setup": "active",
+    "ice_s": 0.12,
+    "dtls_s": 0.21,
+    "ice_state": "completed",
+    "state": "connected",
+    "elapsed_s": 0.21,
+}
+
+
+async def test_sessions_open_the_app_publisher_connection(
+    hass: HomeAssistant,
+    camera_entry: MockConfigEntry,
+    client_holder: ClientHolder,
+    go2rtc: FakeGo2Rtc,
+) -> None:
+    """Each session opens its publisher connection first, kept in the journal."""
+    client = _client(client_holder)
+    factory = client.kwargs["publisher_factory"]
+    assert type(factory()).__name__ == "AiortcRelayPublisher"
+    media = camera_entry.runtime_data.media
+    client.publisher_trace = PUBLISHER_TRACE
+    assert await _image(hass) == JPEG
+    (entry,) = media.journal
+    assert entry["result"] == "video"
+    assert entry["publisher"] == PUBLISHER_TRACE
+    assert list(entry) == [key for key in SESSION_KEYS if key in entry]
+
+    # As in the app, a publisher connection that fails ends the start.
+    client.publisher_trace = {"answer_setup": "active", "state": "failed"}
+    client.live_errors[101] = PublisherError("DTLS not completed within 13.0 s.")
+    _age_cache(camera_entry, 31)
+    assert await _image(hass) == JPEG
+    await _settle(hass)
+    failed = media.journal[1]
+    assert failed["result"] == "failed: PublisherError"
+    assert failed["publisher"]["state"] == "failed"

@@ -51,7 +51,7 @@ visitor and call answering.
 
 ## Requirements
 
-- **Home Assistant**: 2025.1 or later.
+- **Home Assistant**: 2025.12 or later.
 - **go2rtc**, for the cameras:
   - on Home Assistant OS and Container, the go2rtc integration of the default
     configuration provides it;

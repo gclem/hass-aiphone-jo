@@ -336,3 +336,11 @@ class MediaUnavailableError(MediaError):
 
 class MediaTimeoutError(MediaError, TimeoutError):
     """No video frame was received in time."""
+
+
+class PublisherError(MediaError):
+    """The publisher connection of ``STA_RELAY_REQ`` (ICE, then DTLS) did not complete.
+
+    As in the official app, the monitoring session is then ended without
+    ``MNT_REQ``.
+    """
