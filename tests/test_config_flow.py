@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.aiphone_jo.api import loggable_server
 from custom_components.aiphone_jo.const import (
     CONF_CALL_ANSWERING,
     CONF_CALL_TALK,
@@ -23,6 +24,7 @@ from custom_components.aiphone_jo.const import (
     CONF_IMAGE_REFRESH,
     CONF_MONITOR,
     CONF_PACKET_PROBE,
+    CONF_REGION,
     CONF_RING_SNAPSHOT,
     CONF_STATION,
     CONF_STATIONS,
@@ -137,6 +139,97 @@ async def test_full_pairing(
     assert pairing.auto_rename == [False]
     assert pairing.closed
     assert "cancel" not in pairing.calls
+
+
+@pytest.mark.parametrize(
+    ("user_input", "region", "origin"),
+    [
+        ({}, "us", "api-r1.jo.aiphone-app.net"),
+        ({"region": "oceania"}, "oceania", "api-r4.jo.aiphone-app.net"),
+    ],
+)
+async def test_region(
+    hass: HomeAssistant,
+    pairing: FakePairing,
+    user_input: dict[str, str],
+    region: str,
+    origin: str,
+) -> None:
+    """The region selects the Aiphone server and is stored."""
+    result = await _configure(
+        hass, await _start(hass), {"method": "discover", **user_input}
+    )
+    result = await _configure(hass, result, {"trust": True})
+    result = await _configure(hass, result, {"code": VALID_CODE})
+    result = await _configure(hass, result, {"terminal_name": "Hall"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].data[CONF_REGION] == region
+    assert pairing.api_origins == [origin]
+
+
+async def test_cloud_failure_logs_server(
+    hass: HomeAssistant, pairing: FakePairing, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A refused registration names the server and the HTTP status."""
+    pairing.fail(
+        "register_cloud",
+        PairingCloudError(
+            "/registClient answered HTTP 403.",
+            status=403,
+            reason=PairingFailureReason.CLOUD_HTTP_ERROR,
+            mid="71001",
+            rslt=403,
+        ),
+    )
+    result = await _configure(
+        hass, await _start(hass), {"method": "discover", "region": "oceania"}
+    )
+    result = await _configure(hass, result, {"trust": True})
+    result = await _configure(hass, result, {"code": VALID_CODE})
+    await _configure(hass, result, {"terminal_name": "Hall"})
+    [record] = [r for r in caplog.records if "Pairing failed" in r.message]
+    assert record.levelname == "WARNING"
+    assert "region oceania, server api-r4.jo.aiphone-app.net" in record.message
+    assert "HTTP 403" in record.message
+
+
+def test_loggable_server() -> None:
+    """Only regional names are logged; endpoints are masked."""
+    assert loggable_server("api-r4.jo.aiphone-app.net") == "api-r4.jo.aiphone-app.net"
+    assert (
+        loggable_server("example-ats.iot.example-1.amazonaws.com")
+        == "[masked].iot.example-1.amazonaws.com"
+    )
+    assert "example" not in loggable_server("example.aiphone-app.net")
+
+
+async def test_region_changed_after_error(
+    hass: HomeAssistant, pairing: FakePairing
+) -> None:
+    """Another region chosen after a failed connection is taken into account."""
+    pairing.fail("connect", link_closed())
+    result = await _configure(hass, await _start(hass), {"method": "discover"})
+    assert _error(result) == "cannot_connect"
+    result = await _configure(hass, result, {"method": "discover", "region": "oceania"})
+    assert result["step_id"] == "confirm_fingerprint"
+    assert pairing.api_origins == [
+        "api-r1.jo.aiphone-app.net",
+        "api-r4.jo.aiphone-app.net",
+    ]
+
+
+async def test_region_kept_when_pairing_again(
+    hass: HomeAssistant, pairing: FakePairing, config_entry: MockConfigEntry
+) -> None:
+    """Pairing again proposes the region of the entry."""
+    hass.config_entries.async_update_entry(
+        config_entry, data={**config_entry.data, CONF_REGION: "oceania"}
+    )
+    result = await config_entry.start_reauth_flow(hass)
+    result = await _configure(hass, result)
+    assert result["data_schema"]({})["region"] == "oceania"
+    await _configure(hass, result, {"method": "discover"})
+    assert pairing.api_origins == ["api-r4.jo.aiphone-app.net"]
 
 
 async def test_room_info_failure_is_not_blocking(
@@ -545,7 +638,9 @@ async def test_window_closed_while_checking_fingerprint_library(
     with (
         patch(
             "custom_components.aiphone_jo.config_flow.PairingFlow",
-            side_effect=lambda session: PairingFlow(session, link=link),
+            side_effect=lambda session, **kwargs: PairingFlow(
+                session, link=link, **kwargs
+            ),
         ),
         patch(
             "custom_components.aiphone_jo.config_flow.async_discover",

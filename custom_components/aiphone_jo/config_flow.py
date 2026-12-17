@@ -39,10 +39,12 @@ from .api import (
     credentials_from_storage,
     credentials_to_storage,
     is_monitor_id,
+    loggable_server,
     normalize_fingerprint,
     stations_from_room_info,
 )
 from .const import (
+    API_ORIGINS,
     CONF_CALL_ANSWERING,
     CONF_CALL_TALK,
     CONF_CREDENTIALS,
@@ -53,12 +55,14 @@ from .const import (
     CONF_IMAGE_REFRESH,
     CONF_MONITOR,
     CONF_PACKET_PROBE,
+    CONF_REGION,
     CONF_RING_SNAPSHOT,
     CONF_STATION,
     CONF_STATIONS,
     CONF_SYSTEM_VERSION,
     CONF_TERMINAL_NAME,
     DEFAULT_IMAGE_REFRESH,
+    DEFAULT_REGION,
     DEFAULT_TERMINAL_NAME,
     DEFAULT_TITLE,
     DOMAIN,
@@ -66,7 +70,7 @@ from .const import (
     MAX_TERMINAL_NAME,
     MIN_IMAGE_REFRESH,
 )
-from .errors import REASON_KEYS, FlowError, flow_error
+from .errors import REASON_KEYS, FlowError, flow_error, raw_code
 from .go2rtc import Go2RtcError, async_check_server, async_get_server
 from .names import async_get_station_namer
 from .notify import async_notify_manual_removal
@@ -120,6 +124,7 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
         self._peer: PeerCertificate | None = None
         self._expected_fingerprint: str | None = None
         self._terminal_name = DEFAULT_TERMINAL_NAME
+        self._region = DEFAULT_REGION
         self._credentials: CloudCredentials | None = None
 
     @staticmethod
@@ -157,8 +162,22 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def _pairing_flow(self) -> PairingFlow:
         if self._pairing is None:
-            self._pairing = PairingFlow(async_get_clientsession(self.hass))
+            origin = API_ORIGINS[self._region]
+            _LOGGER.info("Pairing with region %s, server %s", self._region, origin)
+            self._pairing = PairingFlow(
+                async_get_clientsession(self.hass), api_origin=origin
+            )
         return self._pairing
+
+    def _log_failure(self, step: str, err: AiphoneJoError) -> None:
+        _LOGGER.warning(
+            "Pairing failed at step %s (region %s, server %s): %s: %s",
+            step,
+            self._region,
+            API_ORIGINS[self._region],
+            raw_code(err),
+            err,
+        )
 
     def _get_entry(self) -> ConfigEntry | None:
         if self.source == SOURCE_REAUTH:
@@ -175,6 +194,7 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
         placeholders: Mapping[str, str] | None = None,
     ) -> ConfigFlowResult:
         """Retry on the same connection when possible, otherwise resume."""
+        self._log_failure(step_id, err)
         error = flow_error(err)
         if getattr(err, "retry_same_connection", False):
             return self._form(step_id, schema, error, placeholders)
@@ -204,16 +224,33 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
                         translation_key=CONF_METHOD,
                         mode=SelectSelectorMode.LIST,
                     )
-                )
+                ),
+                vol.Required(CONF_REGION, default=self._region): SelectSelector(
+                    SelectSelectorConfig(
+                        options=list(API_ORIGINS),
+                        translation_key=CONF_REGION,
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
             }
         )
+
+    async def _async_set_region(self, region: str) -> None:
+        """Use the server of ``region``, dropping a link made for another one."""
+        if region == self._region:
+            return
+        self._region = region
+        if self._pairing is not None:
+            pairing, self._pairing = self._pairing, None
+            await pairing.cancel()
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Explain the prerequisites and choose how to find the monitor."""
+        """Explain the prerequisites, choose the region and how to find the monitor."""
         if user_input is None:
             return self._form("user", self._user_schema())
+        await self._async_set_region(user_input[CONF_REGION])
         if user_input[CONF_METHOD] == METHOD_MANUAL:
             return await self.async_step_manual()
         return await self._async_discover("user", self._user_schema())
@@ -315,6 +352,7 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._peer = err.peer
                 return await self.async_step_fingerprint_changed()
             except AiphoneJoError as err:
+                self._log_failure("connect", err)
                 error = flow_error(err)
                 if error.key == "link_closed":
                     error = FlowError("cannot_connect", error.placeholders)
@@ -420,7 +458,15 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
         pairing = self._pairing_flow()
         try:
             if pairing.step is PairingStep.AUTHENTICATED:
-                await pairing.register_cloud()
+                _LOGGER.info(
+                    "Registering with Aiphone server %s", API_ORIGINS[self._region]
+                )
+                registered = await pairing.register_cloud()
+                _LOGGER.info(
+                    "Registered: API server %s, MQTT server %s",
+                    loggable_server(registered.api_origin),
+                    loggable_server(registered.host),
+                )
                 if (abort := await self._async_check_monitor(pairing)) is not None:
                     return abort
             self._credentials = await pairing.register_terminal(name, auto_rename=False)
@@ -498,7 +544,11 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
             )
             stations = stations_from_room_info(room_info)
         except AiphoneJoError as err:
-            _LOGGER.debug("Entrance stations not available yet: %s", type(err).__name__)
+            _LOGGER.warning(
+                "Entrance stations not available yet from server %s: %s",
+                loggable_server(credentials.api_origin),
+                raw_code(err),
+            )
         data = {
             CONF_CREDENTIALS: credentials_to_storage(credentials),
             CONF_MONITOR: {
@@ -509,6 +559,7 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
                 or self._monitor.version,
             },
             CONF_STATIONS: [station.as_dict() for station in stations],
+            CONF_REGION: self._region,
         }
         unique_id = credentials.monitor_id or fingerprint
         entry = self._get_entry()
@@ -536,6 +587,8 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
         self._terminal_name = (
             entry.data[CONF_CREDENTIALS].get("term_name") or DEFAULT_TERMINAL_NAME
         )
+        # Absent from the entries created before the region could be chosen.
+        self._region = entry.data.get(CONF_REGION, DEFAULT_REGION)
 
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
