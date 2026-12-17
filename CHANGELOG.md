@@ -2,6 +2,16 @@
 
 All notable changes to this integration.
 
+## Unreleased
+
+- Pairing now asks for the region of the installation, which selects the
+  Aiphone server: United States (the server used until now, still the
+  default) or Oceania. To change it later, use **Reconfigure**, which pairs
+  again.
+- Pairing failures are now logged with the step, the region, the Aiphone
+  server and the error. The servers used while connecting are logged at the
+  `info` level; the names of private endpoints are masked.
+
 ## 0.4.26
 
 - Camera sessions now open the way the official Aiphone app opens them

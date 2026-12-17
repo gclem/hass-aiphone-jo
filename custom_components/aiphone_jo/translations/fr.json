@@ -3,9 +3,13 @@
     "step": {
       "user": {
         "title": "Appairer l'Aiphone JO-1MDW",
-        "description": "Home Assistant s'appaire au moniteur comme un smartphone.\n\n1. Home Assistant et le moniteur doivent être sur le même réseau local.\n2. Sur le moniteur, ouvrez les réglages smartphone et lancez **l'ajout d'un smartphone**. Laissez le moniteur dans ce mode pendant les étapes suivantes.\n3. L'appairage occupe **une place de smartphone** sur le moniteur.\n\nChoisissez ensuite comment trouver le moniteur.",
+        "description": "Home Assistant s'appaire au moniteur comme un smartphone.\n\n1. Home Assistant et le moniteur doivent être sur le même réseau local.\n2. Sur le moniteur, ouvrez les réglages smartphone et lancez **l'ajout d'un smartphone**. Laissez le moniteur dans ce mode pendant les étapes suivantes.\n3. L'appairage occupe **une place de smartphone** sur le moniteur.\n\nChoisissez ensuite comment trouver le moniteur et la région de votre installation.",
         "data": {
-          "method": "Comment trouver le moniteur"
+          "method": "Comment trouver le moniteur",
+          "region": "Région"
+        },
+        "data_description": {
+          "region": "Détermine le serveur Aiphone utilisé pour l'appairage. Choisissez la région où le moniteur est installé."
         }
       },
       "manual": {
@@ -141,6 +145,12 @@
       "options": {
         "discover": "Rechercher sur le réseau local",
         "manual": "Saisir l'adresse du moniteur"
+      }
+    },
+    "region": {
+      "options": {
+        "us": "États-Unis (par défaut)",
+        "oceania": "Océanie"
       }
     }
   },

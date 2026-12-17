@@ -20,10 +20,12 @@ from .api import (
     async_unregister,
     credentials_from_storage,
     credentials_to_storage,
+    loggable_server,
     stations_from_room_info,
 )
 from .const import CONF_CREDENTIALS, CONF_STATIONS, DOMAIN, RING_TIMEOUT
 from .coordinator import AiphoneJoRuntime
+from .errors import raw_code
 from .health import async_delete_issues, async_entry_device
 from .image_cache import async_remove_image_store
 from .journal import async_remove_journal_store
@@ -77,6 +79,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: AiphoneJoConfigEntry) ->
     except InvalidCredentialsError as err:
         raise _auth_failed("invalid_credentials") from err
 
+    api_server = loggable_server(credentials.api_origin)
+    mqtt_server = loggable_server(credentials.host)
+    _LOGGER.info("Connecting: API server %s, MQTT server %s", api_server, mqtt_server)
+
     session = async_get_clientsession(hass)
     # Each monitoring session opens its publisher connection first, as the
     # official app does.
@@ -101,9 +107,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: AiphoneJoConfigEntry) ->
     try:
         await client.connect()
     except CloudAuthError as err:
+        _LOGGER.warning("MQTT server %s refused this terminal", mqtt_server)
         await _async_abort()
         raise _auth_failed("auth_refused") from err
     except AiphoneJoError as err:
+        # Not a warning: Home Assistant retries and reports it once.
+        _LOGGER.info("MQTT server %s unavailable: %s", mqtt_server, raw_code(err))
         await _async_abort()
         raise ConfigEntryNotReady(
             translation_domain=DOMAIN, translation_key="cloud_unavailable"
@@ -113,10 +122,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: AiphoneJoConfigEntry) ->
     try:
         fresh = stations_from_room_info(await client.get_room_info())
     except CloudAuthError as err:
+        _LOGGER.warning(
+            "API server %s refused this terminal: %s", api_server, raw_code(err)
+        )
         await _async_abort()
         raise _auth_failed("auth_refused") from err
     except AiphoneJoError as err:
-        _LOGGER.debug("Using stored entrance stations: %s", type(err).__name__)
+        _LOGGER.debug(
+            "Using stored entrance stations, API server %s: %s",
+            api_server,
+            raw_code(err),
+        )
     else:
         if fresh and fresh != stations:
             stations = fresh

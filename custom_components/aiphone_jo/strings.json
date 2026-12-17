@@ -3,9 +3,13 @@
     "step": {
       "user": {
         "title": "Pair with the Aiphone JO-1MDW",
-        "description": "Home Assistant pairs with the monitor like a smartphone.\n\n1. Home Assistant and the monitor must be on the same local network.\n2. On the monitor, open the smartphone settings and start **adding a smartphone**. Keep the monitor in that mode during the next steps.\n3. Pairing uses **one smartphone slot** on the monitor.\n\nThen choose how to find the monitor.",
+        "description": "Home Assistant pairs with the monitor like a smartphone.\n\n1. Home Assistant and the monitor must be on the same local network.\n2. On the monitor, open the smartphone settings and start **adding a smartphone**. Keep the monitor in that mode during the next steps.\n3. Pairing uses **one smartphone slot** on the monitor.\n\nThen choose how to find the monitor and the region of your installation.",
         "data": {
-          "method": "How to find the monitor"
+          "method": "How to find the monitor",
+          "region": "Region"
+        },
+        "data_description": {
+          "region": "Selects the Aiphone server used to pair. Choose the region where the monitor is installed."
         }
       },
       "manual": {
@@ -141,6 +145,12 @@
       "options": {
         "discover": "Search the local network",
         "manual": "Enter the monitor address"
+      }
+    },
+    "region": {
+      "options": {
+        "us": "United States (default)",
+        "oceania": "Oceania"
       }
     }
   },

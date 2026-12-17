@@ -32,6 +32,7 @@ CONF_CREDENTIALS: Final = "credentials"
 CONF_MONITOR: Final = "monitor"
 CONF_STATIONS: Final = "stations"
 CONF_FINGERPRINT: Final = "fingerprint"
+CONF_REGION: Final = "region"
 CONF_SYSTEM_VERSION: Final = "system_version"
 CONF_TERMINAL_NAME: Final = "terminal_name"
 # Options (entry.options).
@@ -46,6 +47,13 @@ EVENT_ERROR_BUS: Final = "aiphone_jo_error"
 CONF_GO2RTC_URL: Final = "go2rtc_url"
 CONF_GO2RTC_USERNAME: Final = "go2rtc_username"
 CONF_GO2RTC_PASSWORD: Final = "go2rtc_password"
+
+# Aiphone server used to pair, by region.
+API_ORIGINS: Final = {
+    "us": "api-r1.jo.aiphone-app.net",
+    "oceania": "api-r4.jo.aiphone-app.net",
+}
+DEFAULT_REGION: Final = "us"
 
 DEFAULT_IMAGE_REFRESH: Final = 30
 MIN_IMAGE_REFRESH: Final = 10

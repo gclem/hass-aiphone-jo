@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,6 +26,21 @@ _LOGGER = logging.getLogger(__name__)
 
 LIMITED_BROADCAST = "255.255.255.255"
 DISCOVERY_TIMEOUT = 3.5
+
+# Servers shared by every installation of a region: their names can be logged.
+_REGIONAL_SERVER = re.compile(r"api-r\d+\.jo\.aiphone-app\.net", re.IGNORECASE)
+_AWS_IOT_SERVER = re.compile(
+    r"[a-z0-9-]+\.(iot\.[a-z0-9-]+\.amazonaws\.com)", re.IGNORECASE
+)
+
+
+def loggable_server(host: str) -> str:
+    """Server name for the logs, without what identifies an endpoint."""
+    if _REGIONAL_SERVER.fullmatch(host):
+        return host
+    if match := _AWS_IOT_SERVER.fullmatch(host):
+        return f"[masked].{match[1]}"
+    return "[unrecognized server, masked]"
 
 
 @dataclass(frozen=True, slots=True)

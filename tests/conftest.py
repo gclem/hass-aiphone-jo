@@ -206,6 +206,7 @@ class FakePairing:
     calls: list[str] = field(default_factory=list)
     auto_rename: list[bool] = field(default_factory=list)
     closed: bool = False
+    api_origins: list[str] = field(default_factory=list)
 
     def fail(self, method: str, *errors: BaseException) -> None:
         """Make the next calls of ``method`` raise ``errors`` in order."""
@@ -296,10 +297,15 @@ class FakePairing:
 def pairing(credentials: CloudCredentials) -> Generator[FakePairing]:
     """Patched pairing flow, discovery and room info."""
     fake = FakePairing(credentials=credentials)
+
+    def create(session: Any, *, api_origin: str) -> FakePairing:
+        fake.api_origins.append(api_origin)
+        return fake
+
     with (
         patch(
             "custom_components.aiphone_jo.config_flow.PairingFlow",
-            side_effect=lambda session: fake,
+            side_effect=create,
         ),
         patch(
             "custom_components.aiphone_jo.config_flow.async_discover",

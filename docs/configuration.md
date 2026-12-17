@@ -12,7 +12,8 @@ network. Pairing uses **one smartphone slot** on the monitor.
    smartphone**. Keep the monitor in that mode until pairing is complete.
 3. In Home Assistant: **Settings → Devices & services → Add integration →
    Aiphone JO**, then choose **Search the local network** (or enter the
-   monitor's IP address).
+   monitor's IP address) and the **region** of your installation: United
+   States (default) or Oceania. It selects the Aiphone server used to pair.
 4. Check the certificate fingerprint and confirm. Nothing is sent to the
    monitor before this confirmation, and Home Assistant only accepts this
    certificate afterwards.
@@ -66,7 +67,7 @@ Changes apply immediately, without restarting Home Assistant.
 ## Pairing again
 
 - **Reconfigure** pairs again with the same monitor, optionally with another
-  terminal name.
+  terminal name or region.
 - **When the monitor no longer accepts Home Assistant**, for example because
   the terminal was deleted on the monitor:
   - Home Assistant notices it, even while running, and asks you to pair
