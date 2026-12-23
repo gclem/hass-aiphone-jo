@@ -2,6 +2,10 @@
 
 All notable changes to this integration.
 
+## 0.4.27
+
+- Update the aiphone-jo library to 0.4.9.
+
 ## 0.4.26
 
 - Camera sessions now open the way the official Aiphone app opens them

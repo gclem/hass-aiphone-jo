@@ -86,6 +86,27 @@ def build_regist_body(
     return {"BODY": body}
 
 
+def redirect_origin(payload: Any, origin: str) -> str | None:
+    """Server on which a ``/registClient`` reply asks to register again, if any.
+
+    The official app registers again when the reply carries both ``SRVURL`` and
+    ``SRVROOTCA``. ``SRVURL`` alone only names the server in use. ``None`` when
+    the reply names ``origin`` itself.
+    """
+    body = payload.get("BODY") if isinstance(payload, dict) else None
+    if not isinstance(body, dict) or not body.get("SRVURL") or not body.get("SRVROOTCA"):
+        return None
+    try:
+        target = require_text(body["SRVURL"], "SRVURL", 253)
+        regist_url(target)
+    except InvalidInputError as err:
+        raise CloudApiError(
+            "/registClient redirects to a server outside aiphone-app.net.",
+            kind="invalid_response",
+        ) from err
+    return None if target.lower() == origin.strip().lower() else target
+
+
 def parse_regist_response(payload: Any) -> dict[str, Any]:
     """Convert the ``/registClient`` reply to the :meth:`CloudCredentials.parse` format.
 
@@ -173,9 +194,21 @@ async def regist_client(
     term_name: str | None = None,
     timeout: float = REGIST_TIMEOUT,
 ) -> CloudCredentials:
-    """Exchange the monitor OTP for an MQTT identity (``/registClient``)."""
+    """Exchange the monitor OTP for an MQTT identity (``/registClient``).
+
+    When the reply names the server of another region (see
+    :func:`redirect_origin`), the same OTP is registered there, once, as the
+    official app does. ``timeout`` applies to each request.
+    """
     body = build_regist_body(otp=otp, system_version=system_version, sys_type=sys_type)
     _, payload = await _post(session, regist_url(origin), body, timeout, "/registClient")
+    if target := redirect_origin(payload, origin):
+        _LOGGER.debug("/registClient: %s redirects to %s", origin, target)
+        origin = target
+        body = build_regist_body(otp=otp, system_version=system_version, sys_type=sys_type)
+        _, payload = await _post(session, regist_url(origin), body, timeout, "/registClient")
+        if redirect_origin(payload, origin):
+            raise CloudApiError("/registClient redirects more than once.", kind="invalid_response")
     params = parse_regist_response(payload)
     params["api_origin"] = params["api_origin"] or origin
     params["sys_type"] = sys_type
