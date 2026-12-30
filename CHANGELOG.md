@@ -2,6 +2,20 @@
 
 All notable changes to this integration.
 
+## Unreleased
+
+- Pairing: the certificate is now approved on the code screen (#94). Since
+  0.4.28 (aiphone-jo 0.4.10), Home Assistant stops searching as soon as the
+  monitor answers, connects and asks for the code at once. On a JO-1MDW with
+  firmware 4.10, pairing stopped with "Pairing interrupted" before any code
+  was displayed when that request came a few seconds later. The screens now
+  follow: the certificate fingerprint is shown with the code field and must
+  be approved there, before the code is sent, and the texts no longer say
+  that nothing was sent to the monitor. Resuming an interrupted pairing,
+  approving a changed certificate and choosing among several monitors look
+  for the monitor again before connecting. This order comes from the code of
+  the official Aiphone app and has not been tried on a real monitor yet.
+
 ## 0.4.28
 
 - Update the aiphone-jo library to 0.4.10.

@@ -79,16 +79,20 @@ async def _configure(
     )
 
 
+def _trusted(code: str = VALID_CODE) -> dict[str, Any]:
+    """Input of the first code form: the certificate is approved with the code."""
+    return {"trust": True, "code": code}
+
+
 async def _to_code(hass: HomeAssistant) -> dict[str, Any]:
+    """The code form of a first pairing, which also shows the certificate."""
     result = await _configure(hass, await _start(hass), {"method": "discover"})
     assert result["step_id"] == "confirm_fingerprint"
-    result = await _configure(hass, result, {"trust": True})
-    assert result["step_id"] == "code"
     return result
 
 
 async def _to_name(hass: HomeAssistant) -> dict[str, Any]:
-    result = await _configure(hass, await _to_code(hass), {"code": VALID_CODE})
+    result = await _configure(hass, await _to_code(hass), _trusted())
     assert result["step_id"] == "terminal_name"
     return result
 
@@ -109,17 +113,18 @@ def _error(result: dict[str, Any]) -> str:
 async def test_full_pairing(
     hass: HomeAssistant, pairing: FakePairing, credentials: CloudCredentials
 ) -> None:
-    """Discovery, trust, code and name create the entry."""
+    """Discovery, then trust and code on one form, and name create the entry."""
     result = await _configure(hass, await _start(hass), {"method": "discover"})
     assert result["step_id"] == "confirm_fingerprint"
     assert result["description_placeholders"]["fingerprint"] == ":".join(["AB"] * 32)
-    assert "request_code" not in pairing.calls
+    assert set(result["data_schema"].schema) == {"trust", "code"}
+    # The code is requested with the connection, before any form is shown.
+    assert pairing.calls == ["connect", "request_code"]
 
-    result = await _configure(hass, result, {"trust": True})
-    assert result["step_id"] == "code"
-    assert pairing.calls.count("request_code") == 1
+    result = await _configure(hass, result, _trusted(f" {VALID_CODE} "))
+    assert result["step_id"] == "terminal_name"
+    assert pairing.calls == ["connect", "request_code", "approve", "authenticate"]
 
-    result = await _configure(hass, result, {"code": f" {VALID_CODE} "})
     result = await _configure(hass, result, {"terminal_name": "Hall"})
     await hass.async_block_till_done()
 
@@ -157,6 +162,24 @@ async def test_several_monitors(hass: HomeAssistant, pairing: FakePairing) -> No
     result = await _configure(hass, result, {"monitor": "192.0.2.11:50000"})
     assert result["step_id"] == "confirm_fingerprint"
     assert result["description_placeholders"]["address"] == "192.0.2.11"
+    # The choice took time: the chosen monitor is discovered again, alone.
+    discover: AsyncMock = pairing.discover  # type: ignore[attr-defined]
+    assert discover.await_count == 2
+    assert discover.await_args.args[1] == "192.0.2.11"
+    assert pairing.monitor == OTHER_MONITOR
+
+
+async def test_several_monitors_keeps_the_choice_without_a_new_reply(
+    hass: HomeAssistant, pairing: FakePairing
+) -> None:
+    """A chosen monitor that does not accept a new discovery is still tried."""
+    discover: AsyncMock = pairing.discover  # type: ignore[attr-defined]
+    busy = DiscoveredMonitor(address="192.0.2.11", port=0, system=4, rslt=2)
+    discover.side_effect = [[MONITOR, OTHER_MONITOR], [busy]]
+    result = await _configure(hass, await _start(hass), {"method": "discover"})
+    result = await _configure(hass, result, {"monitor": "192.0.2.11:50000"})
+    assert result["step_id"] == "confirm_fingerprint"
+    assert pairing.monitor == OTHER_MONITOR
 
 
 async def test_no_monitor_found(hass: HomeAssistant, pairing: FakePairing) -> None:
@@ -230,20 +253,21 @@ async def test_connection_failure(
 
 
 async def test_fingerprint_refused(hass: HomeAssistant, pairing: FakePairing) -> None:
-    """Refusing the certificate aborts without sending anything."""
+    """Refusing the certificate aborts before the code is sent."""
     result = await _configure(hass, await _start(hass), {"method": "discover"})
-    result = await _configure(hass, result, {"trust": False})
+    result = await _configure(hass, result, {"trust": False, "code": VALID_CODE})
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "fingerprint_rejected"
-    assert "request_code" not in pairing.calls
+    assert "approve" not in pairing.calls
+    assert "authenticate" not in pairing.calls
     assert pairing.closed
 
 
 async def test_already_configured_by_fingerprint(
     hass: HomeAssistant, pairing: FakePairing, config_entry: MockConfigEntry
 ) -> None:
-    """A known certificate aborts before anything is sent."""
+    """A known certificate aborts before any approval or code."""
     result = await _configure(hass, await _start(hass), {"method": "discover"})
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.ABORT
@@ -272,8 +296,10 @@ async def test_wrong_code_same_connection(
     hass: HomeAssistant, pairing: FakePairing
 ) -> None:
     """A wrong code (RSLT 2) is corrected on the same connection."""
-    result = await _configure(hass, await _to_code(hass), {"code": "0000"})
+    result = await _configure(hass, await _to_code(hass), _trusted("0000"))
     assert _error(result) == "invalid_code"
+    # The certificate is approved: only the code is asked again.
+    assert result["step_id"] == "code"
     result = await _configure(hass, result, {"code": VALID_CODE})
     assert result["step_id"] == "terminal_name"
     assert "reconnect" not in pairing.calls
@@ -287,8 +313,9 @@ async def test_code_error_requests_new_code(
 ) -> None:
     """When the monitor closes the link, a new code is requested automatically."""
     pairing.fail("authenticate", rejected("11003", rslt))
-    result = await _configure(hass, await _to_code(hass), {"code": VALID_CODE})
+    result = await _configure(hass, await _to_code(hass), _trusted())
     assert _error(result) == key
+    assert result["step_id"] == "code"
     assert pairing.calls.count("reconnect") == 1
     assert pairing.calls.count("request_code") == 2
     result = await _configure(hass, result, {"code": VALID_CODE})
@@ -301,7 +328,7 @@ async def test_code_error_reconnect_fails(
     """If the automatic new code fails, the user can resume later."""
     pairing.fail("authenticate", rejected("11003", 3))
     pairing.fail("reconnect", link_closed())
-    result = await _configure(hass, await _to_code(hass), {"code": VALID_CODE})
+    result = await _configure(hass, await _to_code(hass), _trusted())
     assert result["step_id"] == "pairing_window_closed"
     assert _error(result) == "code_expired"
     result = await _finish(hass, result)
@@ -309,12 +336,14 @@ async def test_code_error_reconnect_fails(
 
 
 async def test_code_request_refused(hass: HomeAssistant, pairing: FakePairing) -> None:
-    """11002 refusals are explained on the resume step."""
+    """11002 refusals are explained before any form asks for the code."""
     pairing.fail("request_code", rejected("11002", 4))
     result = await _configure(hass, await _start(hass), {"method": "discover"})
-    result = await _configure(hass, result, {"trust": True})
-    assert result["step_id"] == "pairing_window_closed"
+    assert result["step_id"] == "user"
     assert _error(result) == "eula_not_accepted"
+    # Searching again starts over: new discovery, new connection, new code.
+    result = await _configure(hass, result, {"method": "discover"})
+    assert result["step_id"] == "confirm_fingerprint"
 
 
 async def test_name_validation_and_taken(
@@ -450,7 +479,7 @@ async def test_window_closed_then_resume(
 ) -> None:
     """A closed pairing window can be resumed without starting over."""
     pairing.fail("authenticate", link_closed())
-    result = await _configure(hass, await _to_code(hass), {"code": VALID_CODE})
+    result = await _configure(hass, await _to_code(hass), _trusted())
     assert result["step_id"] == "pairing_window_closed"
     assert _error(result) == "link_closed"
 
@@ -473,15 +502,18 @@ async def test_window_closed_while_checking_fingerprint(
     assert result["step_id"] == "confirm_fingerprint"
     pairing.connected = False
 
-    result = await _configure(hass, result, {"trust": True})
+    result = await _configure(hass, result, _trusted())
     assert result["step_id"] == "pairing_window_closed"
     assert _error(result) == "link_closed"
+    assert "authenticate" not in pairing.calls
 
     result = await _finish(hass, result)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["result"].data[CONF_MONITOR][CONF_FINGERPRINT] == FINGERPRINT_ID
-    assert pairing.calls.count("connect") == 2
-    assert "reconnect" not in pairing.calls
+    # The approval is kept: the new connection is pinned, after a new discovery.
+    assert pairing.calls.count("connect") == 1
+    assert pairing.reconnect_fingerprints == [FINGERPRINT_ID]
+    assert pairing.calls.count("approve") == 1
 
 
 async def test_window_closed_while_checking_fingerprint_then_changed(
@@ -490,7 +522,7 @@ async def test_window_closed_while_checking_fingerprint_then_changed(
     """A different certificate on the new connection must be approved again."""
     result = await _configure(hass, await _start(hass), {"method": "discover"})
     pairing.connected = False
-    result = await _configure(hass, result, {"trust": True})
+    result = await _configure(hass, result, _trusted())
     assert result["step_id"] == "pairing_window_closed"
 
     pairing.peer = peer(OTHER_FINGERPRINT)
@@ -501,6 +533,7 @@ async def test_window_closed_while_checking_fingerprint_then_changed(
 
     result = await _configure(hass, result, {"trust": True})
     assert result["step_id"] == "code"
+    assert pairing.reconnect_fingerprints == [FINGERPRINT_ID, "cd" * 32]
     result = await _configure(hass, result, {"code": VALID_CODE})
     result = await _configure(hass, result, {"terminal_name": "Hall"})
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -513,6 +546,7 @@ class _ClosingLink:
     def __init__(self) -> None:
         self.on_disconnect: Callable[[], None] | None = None
         self.connected = False
+        self.requests: list[str] = []
 
     async def connect(
         self,
@@ -531,6 +565,7 @@ class _ClosingLink:
     async def request(
         self, mid: str, payload: Any, response_mid: str, **kwargs: Any
     ) -> dict[str, Any]:
+        self.requests.append(mid)
         return {"HEADER": {"MID": response_mid}, "BODY": {"RSLT": 0, "OTPASS": "x"}}
 
     async def close(self) -> None:
@@ -542,10 +577,13 @@ async def test_window_closed_while_checking_fingerprint_library(
 ) -> None:
     """Same case with the library pairing flow: no unexpected error."""
     link = _ClosingLink()
+    rediscover = AsyncMock(side_effect=lambda monitor: monitor)
     with (
         patch(
             "custom_components.aiphone_jo.config_flow.PairingFlow",
-            side_effect=lambda session: PairingFlow(session, link=link),
+            side_effect=lambda session: PairingFlow(
+                session, link=link, rediscover=rediscover
+            ),
         ),
         patch(
             "custom_components.aiphone_jo.config_flow.async_discover",
@@ -554,24 +592,32 @@ async def test_window_closed_while_checking_fingerprint_library(
     ):
         result = await _configure(hass, await _start(hass), {"method": "discover"})
         assert result["step_id"] == "confirm_fingerprint"
+        assert link.requests == ["01002"]
         link.connected = False
 
-        result = await _configure(hass, result, {"trust": True})
+        result = await _configure(hass, result, _trusted())
         assert result["step_id"] == "pairing_window_closed"
         assert _error(result) == "link_closed"
         assert "PairingLinkClosedError" in result["description_placeholders"]["code"]
+        assert link.requests == ["01002"]
+        rediscover.assert_not_awaited()
 
         result = await _configure(hass, result)
         assert result["step_id"] == "code"
         assert link.connected
+        rediscover.assert_awaited_once_with(MONITOR)
+        assert link.requests == ["01002", "01002"]
+
+        result = await _configure(hass, result, {"code": VALID_CODE})
+        assert result["step_id"] == "terminal_name"
+        assert link.requests == ["01002", "01002", "01003"]
 
 
 async def test_timeout(hass: HomeAssistant, pairing: FakePairing) -> None:
-    """A monitor timeout leads to the resume step with an explanation."""
+    """A monitor that does not answer the code request is explained at once."""
     pairing.fail("request_code", PairingTimeoutError("late", mid="11002"))
     result = await _configure(hass, await _start(hass), {"method": "discover"})
-    result = await _configure(hass, result, {"trust": True})
-    assert result["step_id"] == "pairing_window_closed"
+    assert result["step_id"] == "user"
     assert _error(result) == "timeout"
 
 
@@ -632,8 +678,11 @@ async def test_reauth_fingerprint_changed(
         result = await _configure(hass, result, {"method": "discover"})
         assert result["step_id"] == "fingerprint_changed"
         assert result["description_placeholders"]["previous"] == ":".join(["AB"] * 32)
+        # Nothing was sent to the unknown certificate, not even the code request.
+        assert pairing.calls == ["connect"]
         result = await _configure(hass, result, {"trust": True})
         assert result["step_id"] == "code"
+        assert pairing.reconnect_fingerprints == ["cd" * 32]
         result = await _configure(hass, result, {"code": VALID_CODE})
         result = await _configure(hass, result, {"terminal_name": "HomeAssist"})
         await hass.async_block_till_done()
