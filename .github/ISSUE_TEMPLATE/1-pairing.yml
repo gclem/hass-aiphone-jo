@@ -142,20 +142,43 @@ body:
       label: Network
       description: Are Home Assistant and the monitor on the same subnet or VLAN? Any firewall, mesh Wi-Fi or Docker network between them?
 
+  - type: markdown
+    attributes:
+      value: |
+        ### Debug log
+
+        While pairing, the integration has no page where debug logging can be turned on yet, so:
+
+        1. Add this to `configuration.yaml`, then restart Home Assistant:
+
+           ```yaml
+           logger:
+             default: warning
+             logs:
+               custom_components.aiphone_jo: debug
+           ```
+
+        2. Start "add smartphone" on the monitor and try pairing once.
+        3. Download the full log from Settings → System → Logs.
+        4. Remove the `logger` lines from `configuration.yaml` afterwards.
+
+        If you were pairing again an integration already set up (**Reconfigure**, or a repair asking to pair again), also download its diagnostics: device page → ⋮ → **Download diagnostics**.
+
   - type: textarea
     id: logs
     attributes:
-      label: Debug logs
-      description: |
-        The integration has no device page yet while pairing, so turn on debug logging in `configuration.yaml`, restart Home Assistant, try pairing once, then copy the lines containing `aiphone_jo` from the full log (Settings → System → Logs). Check them for the identifiers listed above.
+      label: Debug log and diagnostics
+      description: Drag the log file here (and the diagnostics file, if any), or paste the lines containing `aiphone_jo` between two lines of three backticks. Check them for the identifiers listed above first.
+    validations:
+      required: true
 
-        ```yaml
-        logger:
-          default: warning
-          logs:
-            custom_components.aiphone_jo: debug
-        ```
-      render: text
+  - type: checkboxes
+    id: attached
+    attributes:
+      label: Attachments
+      options:
+        - label: I attached the debug log, taken with debug logging turned on.
+          required: true
 
   - type: checkboxes
     id: privacy

@@ -1,0 +1,33 @@
+name: Question
+description: How to set up or use the integration, or whether it supports something.
+title: "Question: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The [README](https://github.com/gclem/hass-aiphone-jo#readme) and the [docs](https://github.com/gclem/hass-aiphone-jo/tree/main/docs) may already answer it. If something does not work as expected, use a bug form instead: it asks for what is needed to find the cause.
+
+        Do not share identifiers of your installation (MAC and IP addresses, client IDs, keys, credentials). If you reply by e-mail, GitHub publishes your signature and the quoted message too: reply on GitHub, or remove them.
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: What you want to do or know, and what you already tried or read.
+    validations:
+      required: true
+
+  - type: input
+    id: integration_version
+    attributes:
+      label: Integration version
+      description: If the question is about your installation.
+      placeholder: "0.4.29"
+
+  - type: input
+    id: setup
+    attributes:
+      label: Your setup
+      description: Monitor firmware, entrance stations, Home Assistant installation, if relevant.
+      placeholder: "Firmware 4.10, 1 camera station, Home Assistant OS"
