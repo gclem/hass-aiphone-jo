@@ -125,7 +125,7 @@ body:
         2. Reproduce the problem.
         3. Device page → ⋮ → **Download diagnostics**, right away: they keep the recent sessions, connections and errors.
         4. Back on the integration's page, ⋮ → **Disable debug logging**: Home Assistant downloads the debug log.
-        5. Check both files for the identifiers listed above (the diagnostics are redacted, but check them anyway), then attach them below.
+        5. Check the files for the identifiers listed above (the diagnostics are redacted, but check them anyway), then attach them below. The diagnostics are optional.
 
         If you cannot reproduce the problem, download the diagnostics as soon as possible after it happened.
 
@@ -133,17 +133,14 @@ body:
     id: attachments
     attributes:
       label: Debug log and diagnostics files
-      description: Drag both files here.
-    validations:
-      required: true
+      description: Drag the files here. The diagnostics are optional, but they often show the cause.
 
   - type: checkboxes
     id: attached
     attributes:
       label: Attachments
       options:
-        - label: I attached the diagnostics, downloaded right after the problem.
-          required: true
+        - label: I attached the diagnostics, downloaded right after the problem (optional).
         - label: I attached the debug log, taken while reproducing the problem (or I explained above why I could not reproduce it).
           required: true
 
