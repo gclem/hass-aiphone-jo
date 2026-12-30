@@ -197,7 +197,8 @@ class NoMonitorFoundError(DiscoveryError):
 class UntrustedPeerError(PairingError):
     """The monitor's TLS certificate is not the approved one.
 
-    No application message has been sent.
+    When a connection is opened with a pinned fingerprint, no application
+    message has been sent.
     """
 
     default_stage = PairingStage.TRUST

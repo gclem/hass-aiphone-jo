@@ -6,9 +6,13 @@ same step can be retried on the same connection (see
 :mod:`aiphone_jo.exceptions`).
 
 The monitor presents a self-signed certificate: trust is decided by pinning
-its SHA-256 fingerprint (trust on first use, like SSH), on the same TLS
-connection and before any application data is sent, because the monitor's
-pairing window is short.
+its SHA-256 fingerprint (trust on first use, like SSH).
+
+The code request (01002, which has no body) is sent right after the TLS
+handshake, as the official app does: a monitor that accepted the discovery
+closes a pairing connection left silent for a few seconds. A fingerprint that
+is not known yet is therefore approved after the code request, and always
+before anything else is sent: 01003 carries the code, 01005 the identity.
 """
 
 from __future__ import annotations
@@ -21,7 +25,8 @@ import logging
 import secrets
 import ssl
 import string
-from collections.abc import Callable
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -41,13 +46,14 @@ from .const import (
     Mid,
 )
 from .credentials import CloudCredentials
-from .discovery import DiscoveredMonitor
+from .discovery import DiscoveredMonitor, discover
 from .exceptions import (
     APP_CODE_INCOMPATIBLE,
     APP_CODE_REGIST_CLIENT,
     RETRY_ON_SAME_CONNECTION,
     AiphoneJoError,
     CloudApiError,
+    DiscoveryError,
     IncompatibleVersionError,
     InvalidCredentialsError,
     PairingCloudError,
@@ -57,6 +63,7 @@ from .exceptions import (
     PairingRejectedError,
     PairingStage,
     PairingTimeoutError,
+    ProtocolError,
     UntrustedPeerError,
     pairing_reason,
 )
@@ -174,6 +181,10 @@ class LocalLink:
         self._read_task: asyncio.Task[None] | None = None
         self._pending: tuple[str, PairingStage | None, asyncio.Future[Message]] | None = None
         self._ready = False
+        # Secret-free timing of the current link, for the debug log only.
+        self._opened_at: float | None = None
+        self._last_sent: tuple[str, float] | None = None
+        self._received = 0
         self.peer: PeerCertificate | None = None
         self.on_disconnect: Callable[[], None] | None = None
 
@@ -181,6 +192,19 @@ class LocalLink:
     def connected(self) -> bool:
         """``True`` once the TLS session is open and the peer is trusted."""
         return self._ready and self._writer is not None and not self._writer.is_closing()
+
+    def _timing(self) -> str:
+        """How long the link has been open and idle (debug log, no secret)."""
+        if self._opened_at is None:
+            return "before the TLS session was open"
+        now = time.monotonic()
+        text = f"{now - self._opened_at:.1f} s after the TLS handshake, "
+        if self._last_sent is None:
+            text += "before any message was sent"
+        else:
+            mid, sent_at = self._last_sent
+            text += f"{now - sent_at:.1f} s after sending {mid}"
+        return f"{text}, {self._received} message(s) received"
 
     async def connect(
         self,
@@ -207,10 +231,16 @@ class LocalLink:
             )
         expected = normalize_fingerprint(fingerprint) if fingerprint is not None else None
         await self.close()
+        started = time.monotonic()
         try:
             async with asyncio.timeout(timeout):
                 reader, writer = await asyncio.open_connection(host, port, ssl=_tls_context())
         except (OSError, TimeoutError) as err:
+            _LOGGER.debug(
+                "Pairing TLS connection failed after %.1f s: %s",
+                time.monotonic() - started,
+                type(err).__name__,
+            )
             raise _connection_error(err) from err
         try:
             peer = _peer_certificate(writer)
@@ -226,24 +256,42 @@ class LocalLink:
                 peer=peer,
             )
         self._reader, self._writer, self.peer, self._ready = reader, writer, peer, True
+        self._opened_at, self._last_sent, self._received = time.monotonic(), None, 0
         self._read_task = asyncio.create_task(self._read_loop(reader), name="aiphone-jo-local")
-        _LOGGER.debug("TLS connection open, peer certificate approved")
+        _LOGGER.debug(
+            "Pairing TLS session open in %.2f s (%s, %s)",
+            self._opened_at - started,
+            peer.protocol,
+            peer.cipher,
+        )
         return peer
 
     async def _read_loop(self, reader: asyncio.StreamReader) -> None:
         decoder = JsonLinesDecoder()
         error: AiphoneJoError | None = None
+        cause = "end of stream"
+        last_chunk = 0
         try:
             while chunk := await reader.read(_READ_CHUNK):
+                last_chunk = len(chunk)
                 for message in decoder.push(chunk):
+                    self._received += 1
                     _LOGGER.debug("rx pairing %s", redact(message, identifiers=True))
                     self._resolve(message)
         except AiphoneJoError as err:
-            error = err
+            error, cause = err, f"{err} Last chunk: {last_chunk} bytes"
         except OSError as err:
-            error = _connection_error(err)
+            error, cause = _connection_error(err), type(err).__name__
         finally:
             if self._reader is reader:
+                _LOGGER.debug(
+                    "Pairing link %s %s (%s)",
+                    "dropped after an unreadable message from the monitor,"
+                    if isinstance(error, ProtocolError)
+                    else "closed by the monitor",
+                    self._timing(),
+                    cause,
+                )
                 self._ready = False
                 self._fail_pending(error)
                 if self._writer is not None:
@@ -303,6 +351,7 @@ class LocalLink:
             )
         future: asyncio.Future[Message] = asyncio.get_running_loop().create_future()
         self._pending = (response_mid, stage, future)
+        self._last_sent = (mid, time.monotonic())
         _LOGGER.debug(
             "tx pairing %s", redact({"HEADER": {"MID": mid}, "BODY": payload}, identifiers=True)
         )
@@ -339,6 +388,8 @@ class LocalLink:
 
     async def close(self) -> None:
         """Close the TLS session (idempotent)."""
+        if self._writer is not None and self._ready:
+            _LOGGER.debug("Pairing link closed by Home Assistant %s", self._timing())
         self._ready = False
         self._fail_pending(
             PairingLinkClosedError("TLS session interrupted.", stage=PairingStage.TLS)
@@ -359,7 +410,9 @@ class PairingStep(enum.StrEnum):
     """Progress of a :class:`PairingFlow`."""
 
     IDLE = "idle"
+    #: The code is requested; the certificate must be approved before the code is sent.
     AWAITING_TRUST = "awaiting_trust"
+    #: Kept for compatibility: :meth:`PairingFlow.connect` now requests the code itself.
     CONNECTED = "connected"
     CODE_REQUESTED = "code_requested"
     AUTHENTICATED = "authenticated"
@@ -399,27 +452,48 @@ def _cloud_error(err: AiphoneJoError) -> PairingCloudError:
     )
 
 
+async def _rediscover(monitor: DiscoveredMonitor) -> DiscoveredMonitor:
+    """Send a new 01001 to a known monitor and return its fresh 11001 reply.
+
+    The official app never opens a pairing connection without a discovery just
+    before it. Without a reply (UDP filtered), the known address and port are used.
+    """
+    try:
+        found = await discover(monitor.address, include_refused=True)
+    except DiscoveryError as err:
+        _LOGGER.debug("Pairing: new discovery failed (%s), using the known port", err)
+        return monitor
+    if not found:
+        _LOGGER.debug("Pairing: no reply to the new discovery, using the known port")
+        return monitor
+    return found[0]
+
+
 class PairingFlow:
     """Step-by-step pairing, designed for a Home Assistant config flow.
 
     The TLS connection stays open between steps::
 
         flow = PairingFlow(session)
-        peer = await flow.connect(monitor)            # nothing sent yet
+        peer = await flow.connect(monitor)            # TLS, then 01002: the monitor shows a code
         flow.approve(peer.fingerprint)                # user confirmed the fingerprint
-        await flow.request_code()                     # 01002: the monitor shows a code
         await flow.authenticate(code)                 # 01003 with the displayed code
         await flow.register_cloud()                   # /registClient with the 11002 OTP
         credentials = await flow.register_terminal("Home")  # 01005
         await flow.close()
 
+    Call :meth:`connect` right after the discovery: a monitor that accepted it
+    does not wait. The code request has no body, so nothing but that request is
+    sent before the certificate is approved.
+
     Failures raise :class:`PairingError` subclasses. When
     ``err.retry_same_connection`` is true (wrong code 11003/2, name too long or
     already used 11005/2-3, cloud network errors), the flow stays on the same
     step and the call can be repeated. Otherwise the connection is closed;
-    :meth:`reconnect` opens a new one with the already approved
-    fingerprint (the monitor must still be in "add smartphone" mode).
-    :meth:`cancel` also deletes a cloud registration that has no terminal yet.
+    :meth:`reconnect` sends a new discovery to the same monitor, opens a new
+    connection and requests a new code (the monitor must still be in "add
+    smartphone" mode). :meth:`cancel` also deletes a cloud registration that
+    has no terminal yet.
     """
 
     def __init__(
@@ -428,10 +502,12 @@ class PairingFlow:
         *,
         api_origin: str = DEFAULT_API_ORIGIN,
         link: LocalLink | None = None,
+        rediscover: Callable[[DiscoveredMonitor], Awaitable[DiscoveredMonitor]] | None = None,
     ) -> None:
         self._session = session
         self._api_origin = api_origin
         self._link = link or LocalLink()
+        self._rediscover = rediscover or _rediscover
         self._link.on_disconnect = self._on_disconnect
         self._monitor: DiscoveredMonitor | None = None
         self._approved: str | None = None
@@ -499,19 +575,27 @@ class PairingFlow:
     ) -> Message:
         try:
             return await self._link.request(mid, payload, reply_mid, timeout=timeout, stage=stage)
-        except PairingError as err:
-            if not err.retry_same_connection:
+        except AiphoneJoError as err:
+            # An unreadable reply (ProtocolError) ends the link like a refusal does.
+            if not getattr(err, "retry_same_connection", False):
                 await self._fail()
             raise
 
     async def connect(
         self, monitor: DiscoveredMonitor, *, expected_fingerprint: str | None = None
     ) -> PeerCertificate:
-        """Open the TLS connection; approve now if ``expected_fingerprint`` matches.
+        """Open the TLS connection and request the code (01002 -> 11002).
+
+        The monitor then displays a code. With a matching
+        ``expected_fingerprint`` the flow is ready for :meth:`authenticate`;
+        otherwise the step is ``AWAITING_TRUST`` until :meth:`approve`. A
+        different certificate than ``expected_fingerprint`` raises
+        :class:`UntrustedPeerError` before anything is sent.
 
         Raises :class:`IncompatibleVersionError` (error code 70002, RSLT 1) for an
-        unsupported monitor system type and :class:`PairingRejectedError` for a
-        monitor that refused the discovery (11001).
+        unsupported monitor system type, :class:`PairingRejectedError` for a
+        monitor that refused the discovery (11001) or the code request (11002),
+        and the connection errors of :meth:`LocalLink.connect`.
         """
         if monitor.sys_type is not None and monitor.sys_type not in SUPPORTED_SYS_TYPES:
             raise IncompatibleVersionError(
@@ -542,41 +626,70 @@ class PairingFlow:
             return approved or expected_fingerprint is None
 
         self.peer = await self._link.connect(monitor.address, monitor.port, decide=decide)
+        _LOGGER.debug(
+            "Pairing certificate %s",
+            "matches the approved fingerprint" if approved else "awaiting approval",
+        )
+        # Like the official app: no pause between the handshake and the code request.
+        self.step = PairingStep.CONNECTED
+        await self._request_code()
         if approved:
             self._approved = self.peer.fingerprint
-            self.step = PairingStep.CONNECTED
+            self.step = PairingStep.CODE_REQUESTED
         else:
             self.step = PairingStep.AWAITING_TRUST
         return self.peer
 
-    async def reconnect(self) -> PeerCertificate:
-        """Open a new connection to the same monitor with the approved fingerprint.
+    async def reconnect(self, *, expected_fingerprint: str | None = None) -> PeerCertificate:
+        """Discover the same monitor again, open a new connection and request a new code.
 
         Use it after the monitor closed the link or after a non-retryable
-        error; the flow restarts at :meth:`request_code`. A cloud registration
-        without terminal is deleted first (best effort).
+        error. The certificate must match ``expected_fingerprint`` or, by
+        default, the fingerprint approved earlier; when none was approved yet
+        the step is ``AWAITING_TRUST`` again. A cloud registration without
+        terminal is deleted first (best effort).
         """
-        if self._monitor is None or self._approved is None:
+        if self._monitor is None:
             raise PairingError(
-                "Nothing to reconnect to: call connect() and approve() first.",
+                "Nothing to reconnect to: call connect() first.",
                 stage=PairingStage.TLS,
                 reason=PairingFailureReason.INVALID_STATE,
             )
-        return await self.connect(self._monitor, expected_fingerprint=self._approved)
+        fingerprint = expected_fingerprint or self._approved
+        # Before the discovery: nothing may delay the connection that follows it.
+        await self._abandon_registration()
+        await self._link.close()
+        monitor = await self._rediscover(self._monitor)
+        return await self.connect(monitor, expected_fingerprint=fingerprint)
 
     def approve(self, fingerprint: str) -> None:
         """Explicitly trust the presented certificate (must match its fingerprint)."""
+        _LOGGER.debug(
+            "Pairing certificate approval received, link %s",
+            f"open {self._link._timing()}" if self._link.connected else "already closed",
+        )
         self._require(PairingStage.TRUST, PairingStep.AWAITING_TRUST)
         if self.peer is None or not self.peer.matches(fingerprint):
             raise UntrustedPeerError(
                 "The observed certificate differs from the approved fingerprint.", peer=self.peer
             )
         self._approved = self.peer.fingerprint
-        self.step = PairingStep.CONNECTED
+        self.step = PairingStep.CODE_REQUESTED
 
     async def request_code(self) -> None:
-        """01002 -> 11002: the monitor displays a code and returns an OTP (kept private)."""
+        """Does nothing while the code requested by :meth:`connect` is pending.
+
+        Kept for callers written for versions where the code was requested
+        after the approval.
+        """
+        if self._otp is not None and self._link.connected:
+            return
         self._require(PairingStage.CODE_REQUEST, PairingStep.CONNECTED, PairingStep.CODE_REQUESTED)
+        await self._request_code()
+        self.step = PairingStep.CODE_REQUESTED
+
+    async def _request_code(self) -> None:
+        """01002 -> 11002: the monitor displays a code and returns an OTP (kept private)."""
         reply = await self._exchange(PairingStage.CODE_REQUEST, Mid.OTP_REQ, None, Mid.OTP_REP)
         try:
             self._otp = require_text(body(reply).get("OTPASS"), "received OTPASS", 128)
@@ -588,13 +701,19 @@ class PairingFlow:
                 reason=PairingFailureReason.UNKNOWN_RESULT,
                 mid=Mid.OTP_REP,
             ) from err
-        self.step = PairingStep.CODE_REQUESTED
 
     async def authenticate(self, code: str) -> None:
         """01003 ``{OTPASS: code}`` -> 11003, with the code shown on the monitor.
 
         On a wrong code (11003 RSLT 2) the step can be retried with another code.
+        Nothing is sent while the certificate is not approved.
         """
+        if self.step is PairingStep.AWAITING_TRUST and self._link.connected:
+            raise PairingError(
+                "Approve the monitor certificate first: the code was not sent.",
+                stage=PairingStage.TRUST,
+                reason=PairingFailureReason.INVALID_STATE,
+            )
         self._require(PairingStage.AUTHENTICATION, PairingStep.CODE_REQUESTED)
         value = require_text(code, "code displayed by the monitor", 128)
         await self._exchange(

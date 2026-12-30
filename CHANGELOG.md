@@ -2,6 +2,10 @@
 
 All notable changes to this integration.
 
+## 0.4.28
+
+- Update the aiphone-jo library to 0.4.10.
+
 ## 0.4.27
 
 - Update the aiphone-jo library to 0.4.9.
