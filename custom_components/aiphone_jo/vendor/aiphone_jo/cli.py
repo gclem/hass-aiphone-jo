@@ -130,13 +130,14 @@ async def cmd_pair(args: argparse.Namespace) -> int:
         aiohttp.ClientSession() as session,
         PairingFlow(session, api_origin=args.api_origin) as flow,
     ):
+        # The code is requested at once: a monitor that accepted the discovery does not wait.
         peer = await flow.connect(monitor, expected_fingerprint=args.fingerprint)
+        _print("The monitor now displays a code.")
         _print(f"TLS certificate: {peer.fingerprint} ({peer.subject.get('CN', '?')})")
         if args.fingerprint is None:
             await _confirm("Trust this monitor certificate?", args)
             flow.approve(peer.fingerprint)
         try:
-            await flow.request_code()
             for attempt in range(1, _CODE_ATTEMPTS + 1):
                 code = await _ask("Code displayed on the monitor: ")
                 try:

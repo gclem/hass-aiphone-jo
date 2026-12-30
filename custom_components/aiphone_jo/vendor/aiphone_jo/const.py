@@ -8,6 +8,8 @@ from typing import Final
 DISCOVERY_SEND_PORT: Final = 51711
 DISCOVERY_RECEIVE_PORT: Final = 51712
 DISCOVERY_TIMEOUT: Final = 3.5
+# After the first monitor accepted, time left to other monitors to answer.
+DISCOVERY_SETTLE: Final = 0.3
 LIMITED_BROADCAST: Final = "255.255.255.255"
 
 # Local frames: HEADER.VER of TLS/UDP frames.

@@ -13,7 +13,7 @@ import contextlib
 import ipaddress
 import logging
 import socket
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +21,7 @@ from ._util import valid_port
 from .const import (
     DISCOVERY_RECEIVE_PORT,
     DISCOVERY_SEND_PORT,
+    DISCOVERY_SETTLE,
     DISCOVERY_TIMEOUT,
     LIMITED_BROADCAST,
     MAX_FRAME_BYTES,
@@ -91,11 +92,15 @@ def broadcast_targets(bind_address: str | None = None) -> list[str]:
 
 
 class _Receiver(asyncio.DatagramProtocol):
-    def __init__(self, strict_peer: str | None, done: asyncio.Event) -> None:
+    def __init__(
+        self, strict_peer: str | None, done: asyncio.Event, on_accept: Callable[[], None]
+    ) -> None:
         self.devices: dict[str, DiscoveredMonitor] = {}
         self.refused: dict[str, DiscoveredMonitor] = {}
         self._strict_peer = strict_peer
         self._done = done
+        self._on_accept = on_accept
+        self._accepted = False
         self.closed = asyncio.Event()
 
     def connection_lost(self, exc: Exception | None) -> None:
@@ -144,6 +149,9 @@ class _Receiver(asyncio.DatagramProtocol):
         # Single target: the JO only opens its pairing window once, do not wait.
         if self._strict_peer:
             self._done.set()
+        elif rslt == 0 and not self._accepted:
+            self._accepted = True
+            self._on_accept()
 
 
 async def discover(
@@ -154,11 +162,16 @@ async def discover(
     receive_port: int = DISCOVERY_RECEIVE_PORT,
     send_port: int = DISCOVERY_SEND_PORT,
     include_refused: bool = False,
+    settle: float = DISCOVERY_SETTLE,
 ) -> list[DiscoveredMonitor]:
     """Broadcast 01001 and collect 11001 replies (deduplicated by address:port).
 
     The monitor must be in "add smartphone" mode. With a single unicast
-    target, the first valid reply ends the discovery early.
+    target, the first valid reply ends the discovery early. With broadcast
+    targets, 01001 is no longer repeated once a monitor accepted, and the
+    discovery ends ``settle`` seconds later: a monitor that accepted expects
+    the pairing connection at once (the official app connects on the first
+    reply), so the caller must not be kept waiting for ``timeout``.
 
     Refusals (11001 with ``RSLT != 0``) are returned only with
     ``include_refused=True``, and only for addresses that did not also accept.
@@ -174,9 +187,17 @@ async def discover(
     )
     loop = asyncio.get_running_loop()
     done = asyncio.Event()
+    handles: list[asyncio.TimerHandle] = []
+
+    def on_accept() -> None:
+        for handle in handles:
+            handle.cancel()
+        handles.append(loop.call_later(max(settle, 0.0), done.set))
+
     try:
         transport, receiver = await loop.create_datagram_endpoint(
-            lambda: _Receiver(strict_peer, done), local_addr=(bind_address, receive_port)
+            lambda: _Receiver(strict_peer, done, on_accept),
+            local_addr=(bind_address, receive_port),
         )
     except OSError as err:
         raise DiscoveryError(f"UDP discovery: cannot listen on {receive_port}: {err}") from err
@@ -199,14 +220,14 @@ async def discover(
                 raise DiscoveryError(f"UDP discovery: {failures[0]}")
 
         send_round()
-        handles = [loop.call_later(delay, _safe_round, send_round) for delay in _RESEND_DELAYS]
+        handles.extend(loop.call_later(delay, _safe_round, send_round) for delay in _RESEND_DELAYS)
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(done.wait(), timeout)
-        for handle in handles:
-            handle.cancel()
     except OSError as err:
         raise DiscoveryError(f"UDP discovery: {err}") from err
     finally:
+        for handle in handles:
+            handle.cancel()
         sender.close()
         transport.close()
         # The loop closes the socket on its next iteration: wait for it, so that
