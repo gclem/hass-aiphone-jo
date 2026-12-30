@@ -181,8 +181,8 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
         reason = getattr(err, "reason", None)
         if step_id == "code" and reason in _NEW_CODE_REASONS:
             try:
+                # A new discovery, a new connection and a new code, at once.
                 await self._pairing_flow().reconnect()
-                await self._pairing_flow().request_code()
             except AiphoneJoError:
                 return self._resume_form(error)
             key = (
@@ -274,7 +274,11 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Choose among several monitors in "add smartphone" mode."""
         if user_input is not None:
-            self._monitor = self._monitors[user_input[CONF_MONITOR_CHOICE]]
+            # The monitors answered before this form: ask the chosen one again,
+            # so that the connection follows its reply at once.
+            self._monitor = await self._async_fresh_monitor(
+                self._monitors[user_input[CONF_MONITOR_CHOICE]]
+            )
             return await self.async_step_confirm_fingerprint()
         return self._form(
             "pick_monitor",
@@ -300,45 +304,94 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
             for entry in self._async_current_entries(include_ignore=False)
         )
 
-    async def async_step_confirm_fingerprint(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Show the monitor certificate fingerprint (trust on first use)."""
+    def _trust_code_schema(self) -> vol.Schema:
+        return vol.Schema(
+            {
+                vol.Required(CONF_TRUST, default=False): bool,
+                vol.Required(CONF_CODE): TextSelector(),
+            }
+        )
+
+    async def _async_fresh_monitor(
+        self, monitor: DiscoveredMonitor
+    ) -> DiscoveredMonitor:
+        """Discover one monitor again; keep the known reply if it does not accept."""
+        try:
+            found = await async_discover(self.hass, monitor.address)
+        except AiphoneJoError:
+            return monitor
+        return next(
+            (
+                fresh
+                for fresh in found
+                if fresh.accepted and fresh.address == monitor.address
+            ),
+            monitor,
+        )
+
+    async def _async_connect(self, *, resume: bool = False) -> ConfigFlowResult:
+        """Connect and request the code, then show the code form.
+
+        The monitor does not wait after its discovery reply: the code is
+        requested with the connection, and a certificate that is not known yet
+        is approved on the code form, before the code is sent. ``resume`` first
+        discovers the monitor again, for a connection that follows a form.
+        """
         pairing = self._pairing_flow()
-        if user_input is None:
-            assert self._monitor is not None
-            try:
+        assert self._monitor is not None
+        try:
+            if resume:
+                # A fingerprint approved in this flow comes first: it may be
+                # newer than the one the pairing flow approved before.
+                peer = await pairing.reconnect(
+                    expected_fingerprint=self._expected_fingerprint
+                    or pairing.approved_fingerprint
+                )
+            else:
                 peer = await pairing.connect(
                     self._monitor, expected_fingerprint=self._expected_fingerprint
                 )
-            except UntrustedPeerError as err:
-                self._peer = err.peer
-                return await self.async_step_fingerprint_changed()
-            except AiphoneJoError as err:
-                error = flow_error(err)
-                if error.key == "link_closed":
-                    error = FlowError("cannot_connect", error.placeholders)
-                return self._form("user", self._user_schema(), error)
-            self._peer = peer
-            if self._already_paired(normalize_fingerprint(peer.fingerprint)):
-                return self.async_abort(reason="already_configured")
-            if pairing.step is PairingStep.CONNECTED:
-                return await self.async_step_code()
+        except UntrustedPeerError as err:
+            self._peer = err.peer
+            if resume:
+                self._expected_fingerprint = (
+                    pairing.approved_fingerprint or self._expected_fingerprint
+                )
+            return await self.async_step_fingerprint_changed()
+        except AiphoneJoError as err:
+            error = flow_error(err)
+            if resume:
+                return self._resume_form(error)
+            if error.key == "link_closed":
+                error = FlowError("cannot_connect", error.placeholders)
+            return self._form("user", self._user_schema(), error)
+        self._peer = peer
+        if self._already_paired(normalize_fingerprint(peer.fingerprint)):
+            return self.async_abort(reason="already_configured")
+        if pairing.step is PairingStep.AWAITING_TRUST:
             return self._form(
                 "confirm_fingerprint",
-                self._trust_schema(),
+                self._trust_code_schema(),
                 placeholders=self._peer_placeholders(peer),
             )
+        return self._form("code", self._code_schema())
+
+    async def async_step_confirm_fingerprint(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Approve the certificate fingerprint and enter the code."""
+        if user_input is None:
+            return await self._async_connect()
         if not user_input[CONF_TRUST] or self._peer is None:
             return self.async_abort(reason="fingerprint_rejected")
         try:
-            pairing.approve(self._peer.fingerprint)
+            self._pairing_flow().approve(self._peer.fingerprint)
         except AiphoneJoError as err:
-            # The monitor closed the link while the fingerprint was displayed:
-            # keep the approval and resume on a new connection.
+            # The monitor closed the link while the form was displayed: keep
+            # the approval and resume on a new connection.
             self._expected_fingerprint = normalize_fingerprint(self._peer.fingerprint)
             return self._resume_form(flow_error(err))
-        return await self.async_step_code()
+        return await self.async_step_code({CONF_CODE: user_input[CONF_CODE]})
 
     def _peer_placeholders(self, peer: PeerCertificate | None) -> dict[str, str]:
         monitor = self._monitor
@@ -368,7 +421,8 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
         if self._already_paired(new):
             return self.async_abort(reason="already_configured")
         self._expected_fingerprint = new
-        return await self.async_step_confirm_fingerprint()
+        # This form took time: discover the monitor again before connecting.
+        return await self._async_connect(resume=True)
 
     # ------------------------------------------------------------------ code
 
@@ -378,15 +432,10 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_code(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Request a code on the monitor and enter it."""
+        """Enter the code that the monitor displays since the connection."""
         pairing = self._pairing_flow()
         schema = self._code_schema()
         if user_input is None:
-            if pairing.step is PairingStep.CONNECTED:
-                try:
-                    await pairing.request_code()
-                except AiphoneJoError as err:
-                    return await self._async_on_pairing_error(err, "code", schema)
             return self._form("code", schema)
         try:
             await pairing.authenticate(str(user_input[CONF_CODE]).strip())
@@ -459,27 +508,10 @@ class AiphoneJoConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_pairing_window_closed(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """The monitor closed the pairing link: reconnect and resume."""
+        """The monitor closed the pairing link: discover it again and resume."""
         if user_input is None:
             return self._resume_form()
-        pairing = self._pairing_flow()
-        try:
-            if pairing.approved_fingerprint is None and self._expected_fingerprint:
-                assert self._monitor is not None
-                await pairing.connect(
-                    self._monitor, expected_fingerprint=self._expected_fingerprint
-                )
-            else:
-                await pairing.reconnect()
-        except UntrustedPeerError as err:
-            self._peer = err.peer
-            self._expected_fingerprint = (
-                pairing.approved_fingerprint or self._expected_fingerprint
-            )
-            return await self.async_step_fingerprint_changed()
-        except AiphoneJoError as err:
-            return self._resume_form(flow_error(err))
-        return await self.async_step_code()
+        return await self._async_connect(resume=True)
 
     # ---------------------------------------------------------------- finish
 

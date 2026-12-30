@@ -13,11 +13,13 @@ network. Pairing uses **one smartphone slot** on the monitor.
 3. In Home Assistant: **Settings → Devices & services → Add integration →
    Aiphone JO**, then choose **Search the local network** (or enter the
    monitor's IP address).
-4. Check the certificate fingerprint and confirm. Nothing is sent to the
-   monitor before this confirmation, and Home Assistant only accepts this
+4. The monitor displays a code at once: Home Assistant asks for it as soon as
+   it finds the monitor, as the Aiphone app does, because the monitor does
+   not wait. On the same screen, check the certificate fingerprint, tick the
+   box and enter the code without waiting. Only the request for the code is
+   sent before you approve the certificate; Home Assistant only accepts this
    certificate afterwards.
-5. Enter the code displayed on the monitor without waiting.
-6. Choose the terminal name shown in the monitor's smartphone list
+5. Choose the terminal name shown in the monitor's smartphone list
    (12 characters maximum, `HomeAssist` by default).
 
 The identity received from Aiphone is stored only in the Home Assistant

@@ -27,10 +27,11 @@
         }
       },
       "confirm_fingerprint": {
-        "title": "Vérifier le certificat du moniteur",
-        "description": "Le moniteur à l'adresse {address} présente cette empreinte de certificat (SHA-256) :\n\n`{fingerprint}`\n\nValable jusqu'au : {valid_until}\n\nRien n'a encore été envoyé au moniteur. Home Assistant n'acceptera plus que ce certificat précis. Ne confirmez que si vous appairez votre propre moniteur, sur votre propre réseau.",
+        "title": "Vérifier le certificat et saisir le code",
+        "description": "Le moniteur affiche maintenant un code.\n\nLe moniteur à l'adresse {address} présente cette empreinte de certificat (SHA-256) :\n\n`{fingerprint}`\n\nValable jusqu'au : {valid_until}\n\nSeule la demande de ce code a été envoyée au moniteur. Home Assistant n'acceptera plus que ce certificat précis. Ne cochez la case que si vous appairez votre propre moniteur, sur votre propre réseau, puis saisissez le code sans attendre : il expire rapidement.",
         "data": {
-          "trust": "Je fais confiance à ce certificat"
+          "trust": "Je fais confiance à ce certificat",
+          "code": "Code"
         }
       },
       "fingerprint_changed": {
@@ -56,7 +57,7 @@
       },
       "pairing_window_closed": {
         "title": "Appairage interrompu",
-        "description": "Le moniteur a fermé la connexion d'appairage : le mode « ajout de smartphone » s'est terminé ou a expiré, ou le moniteur a refusé la dernière demande (voir le message ci-dessous).\n\nCorrigez la cause si besoin, relancez **l'ajout d'un smartphone** sur le moniteur, puis sélectionnez **Valider** immédiatement. Home Assistant se reconnecte avec le certificat déjà approuvé et reprend à l'étape du code."
+        "description": "Le moniteur a fermé la connexion d'appairage : le mode « ajout de smartphone » s'est terminé ou a expiré, ou le moniteur a refusé la dernière demande (voir le message ci-dessous).\n\nCorrigez la cause si besoin, relancez **l'ajout d'un smartphone** sur le moniteur, puis sélectionnez **Valider** immédiatement. Home Assistant recherche à nouveau le moniteur, se reconnecte et lui demande un nouveau code. Un certificat déjà approuvé n'est pas redemandé."
       },
       "reauth_confirm": {
         "title": "Appairer à nouveau le moniteur",
@@ -98,7 +99,7 @@
     },
     "abort": {
       "already_configured": "Ce moniteur est déjà appairé avec Home Assistant.",
-      "fingerprint_rejected": "Appairage annulé : le certificat n'a pas été approuvé. Rien n'a été envoyé au moniteur.",
+      "fingerprint_rejected": "Appairage annulé : le certificat n'a pas été approuvé. Seule la demande de code a été envoyée au moniteur : ni code ni identité.",
       "reauth_successful": "Le moniteur est à nouveau appairé.",
       "reconfigure_successful": "Le moniteur est à nouveau appairé.",
       "wrong_monitor": "Ce n'est pas le moniteur appairé avec cette entrée. Appairez le moniteur d'origine, ou ajoutez le nouveau comme une nouvelle intégration."

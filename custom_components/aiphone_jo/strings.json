@@ -27,10 +27,11 @@
         }
       },
       "confirm_fingerprint": {
-        "title": "Check the monitor certificate",
-        "description": "The monitor at {address} presents this certificate fingerprint (SHA-256):\n\n`{fingerprint}`\n\nValid until: {valid_until}\n\nNothing has been sent to the monitor yet. Home Assistant will only accept this exact certificate from now on. Confirm only if you are pairing your own monitor on your own network.",
+        "title": "Check the certificate and enter the code",
+        "description": "The monitor now displays a code.\n\nThe monitor at {address} presents this certificate fingerprint (SHA-256):\n\n`{fingerprint}`\n\nValid until: {valid_until}\n\nOnly the request for that code has been sent to the monitor. Home Assistant will only accept this exact certificate from now on. Tick the box only if you are pairing your own monitor on your own network, then enter the code without waiting: it expires after a short time.",
         "data": {
-          "trust": "I trust this certificate"
+          "trust": "I trust this certificate",
+          "code": "Code"
         }
       },
       "fingerprint_changed": {
@@ -56,7 +57,7 @@
       },
       "pairing_window_closed": {
         "title": "Pairing interrupted",
-        "description": "The monitor closed the pairing connection: the \"add smartphone\" mode ended or timed out, or the monitor refused the last request (see the message below).\n\nFix the cause if needed, start **adding a smartphone** again on the monitor, then select **Submit** right away. Home Assistant reconnects with the certificate you already approved and resumes at the code step."
+        "description": "The monitor closed the pairing connection: the \"add smartphone\" mode ended or timed out, or the monitor refused the last request (see the message below).\n\nFix the cause if needed, start **adding a smartphone** again on the monitor, then select **Submit** right away. Home Assistant looks for the monitor again, reconnects and asks it for a new code. A certificate you already approved is not asked again."
       },
       "reauth_confirm": {
         "title": "Pair the monitor again",
@@ -98,7 +99,7 @@
     },
     "abort": {
       "already_configured": "This monitor is already paired with Home Assistant.",
-      "fingerprint_rejected": "Pairing cancelled: the certificate was not approved. Nothing was sent to the monitor.",
+      "fingerprint_rejected": "Pairing cancelled: the certificate was not approved. Only the request for a code was sent to the monitor: no code and no identity.",
       "reauth_successful": "The monitor is paired again.",
       "reconfigure_successful": "The monitor is paired again.",
       "wrong_monitor": "This is not the monitor that was paired with this entry. Pair the original monitor, or add the new one as a new integration."

@@ -193,7 +193,11 @@ def rejected(mid: str, rslt: int, *, retry: bool = False) -> PairingRejectedErro
 
 @dataclass
 class FakePairing:
-    """Stand-in for PairingFlow (0.2.0 semantics) with scriptable failures."""
+    """Stand-in for PairingFlow with scriptable failures.
+
+    As the library since 0.4.10: connect() and reconnect() request the code
+    (recorded as "request_code"), and the certificate is approved afterwards.
+    """
 
     credentials: CloudCredentials
     peer: PeerCertificate = field(default_factory=peer)
@@ -206,6 +210,8 @@ class FakePairing:
     calls: list[str] = field(default_factory=list)
     auto_rename: list[bool] = field(default_factory=list)
     closed: bool = False
+    monitor: DiscoveredMonitor | None = None
+    reconnect_fingerprints: list[str | None] = field(default_factory=list)
 
     def fail(self, method: str, *errors: BaseException) -> None:
         """Make the next calls of ``method`` raise ``errors`` in order."""
@@ -226,24 +232,43 @@ class FakePairing:
         self, monitor: DiscoveredMonitor, *, expected_fingerprint: str | None = None
     ) -> PeerCertificate:
         self._maybe_fail("connect")
+        self.monitor = monitor
         self.closed = False
+        if expected_fingerprint is not None and not self.peer.matches(
+            expected_fingerprint
+        ):
+            # Nothing is sent to a certificate that differs from the pinned one.
+            raise UntrustedPeerError("untrusted", peer=self.peer)
+        self.connected = True
+        self._maybe_fail("request_code")
         if expected_fingerprint is not None:
-            if not self.peer.matches(expected_fingerprint):
-                raise UntrustedPeerError("untrusted", peer=self.peer)
             self.approved_fingerprint = self.peer.fingerprint
-            self.step = PairingStep.CONNECTED
+            self.step = PairingStep.CODE_REQUESTED
         else:
             self.step = PairingStep.AWAITING_TRUST
-        self.connected = True
         return self.peer
 
-    async def reconnect(self) -> PeerCertificate:
+    async def reconnect(
+        self, *, expected_fingerprint: str | None = None
+    ) -> PeerCertificate:
         self._maybe_fail("reconnect")
-        assert self.approved_fingerprint is not None
-        if not self.peer.matches(self.approved_fingerprint):
+        assert self.monitor is not None
+        self.reconnect_fingerprints.append(expected_fingerprint)
+        return await self._connect_again(
+            expected_fingerprint or self.approved_fingerprint
+        )
+
+    async def _connect_again(self, fingerprint: str | None) -> PeerCertificate:
+        self.closed = False
+        if fingerprint is not None and not self.peer.matches(fingerprint):
             raise UntrustedPeerError("untrusted", peer=self.peer)
-        self.step = PairingStep.CONNECTED
         self.connected = True
+        self._maybe_fail("request_code")
+        if fingerprint is not None:
+            self.approved_fingerprint = self.peer.fingerprint
+            self.step = PairingStep.CODE_REQUESTED
+        else:
+            self.step = PairingStep.AWAITING_TRUST
         return self.peer
 
     def approve(self, fingerprint: str) -> None:
@@ -252,13 +277,10 @@ class FakePairing:
             # As the library: the monitor closed the link before the approval.
             raise link_closed()
         self.approved_fingerprint = fingerprint
-        self.step = PairingStep.CONNECTED
-
-    async def request_code(self) -> None:
-        self._maybe_fail("request_code")
         self.step = PairingStep.CODE_REQUESTED
 
     async def authenticate(self, code: str) -> None:
+        assert self.step is PairingStep.CODE_REQUESTED, "code sent before the approval"
         self._maybe_fail("authenticate")
         if code != VALID_CODE:
             self._raise(rejected("11003", 2, retry=True))

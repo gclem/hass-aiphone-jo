@@ -2,6 +2,19 @@
 
 All notable changes to this integration.
 
+## Unreleased
+
+- Pairing no longer keeps the monitor waiting (#94). On a JO-1MDW with
+  firmware 4.10, pairing stopped with "Pairing interrupted" before any code
+  was displayed: the monitor closed the connection while Home Assistant was
+  still searching the network, then waiting for the certificate to be
+  approved. Home Assistant now does what the official app does: it stops
+  searching as soon as the monitor answers, connects and asks for the code at
+  once. The certificate fingerprint is shown on the code screen and must be
+  approved there, before the code is sent. Resuming an interrupted pairing
+  looks for the monitor again first. Needs the aiphone-jo library that
+  follows 0.4.9. Not tried on a real monitor yet.
+
 ## 0.4.27
 
 - Update the aiphone-jo library to 0.4.9.
