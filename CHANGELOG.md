@@ -2,7 +2,7 @@
 
 All notable changes to this integration.
 
-## Unreleased
+## 0.4.29
 
 - Pairing: the certificate is now approved on the code screen (#94). Since
   0.4.28 (aiphone-jo 0.4.10), Home Assistant stops searching as soon as the
