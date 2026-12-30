@@ -276,7 +276,8 @@ not answer in time, or lost with the connection. The integration:
 
 ## Reporting a problem
 
-Open an [issue](https://github.com/gclem/hass-aiphone-jo/issues) and attach:
+Open an [issue](https://github.com/gclem/hass-aiphone-jo/issues/new/choose)
+with the form that fits; it asks, among other things, for:
 
 - the integration version, shown in **Settings → Devices & services → Aiphone
   JO**;

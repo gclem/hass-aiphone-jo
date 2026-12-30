@@ -1,0 +1,141 @@
+name: Bug after pairing
+description: Camera, live view, rings, calls, buttons or the cloud connection do not work as expected.
+title: "Bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        First check [Problems and errors](https://github.com/gclem/hass-aiphone-jo/blob/main/docs/problems.md) and, for the camera, [Cameras](https://github.com/gclem/hass-aiphone-jo/blob/main/docs/cameras.md).
+
+        **Before sharing anything**, remove what identifies your installation: MAC and IP addresses, client IDs, MQTT topics, cloud endpoints, serial numbers, certificates, keys and credentials. If you reply to this issue by e-mail, GitHub publishes your signature and the quoted message too: reply on GitHub, or remove them.
+
+  - type: input
+    id: integration_version
+    attributes:
+      label: Integration version
+      description: Settings → Devices & services → Aiphone JO, or HACS.
+      placeholder: "0.4.29"
+    validations:
+      required: true
+
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant version
+      description: Settings → About.
+      placeholder: "2026.12.2"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: ha_installation
+    attributes:
+      label: Home Assistant installation
+      options:
+        - Home Assistant OS
+        - Container
+        - Supervised
+        - Core
+    validations:
+      required: true
+
+  - type: input
+    id: firmware
+    attributes:
+      label: Monitor firmware version
+      description: The monitor's device page in Home Assistant shows it.
+      placeholder: "4.10"
+    validations:
+      required: true
+
+  - type: input
+    id: country
+    attributes:
+      label: Country
+      description: The Aiphone cloud uses a different server in each region.
+      placeholder: "France"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: What does not work?
+      multiple: true
+      options:
+        - Camera image
+        - Live view
+        - Ring detection or snapshot on ring
+        - Answering a call or talking to the visitor
+        - Door or output buttons
+        - Cloud connection
+        - Something else
+    validations:
+      required: true
+
+  - type: input
+    id: go2rtc
+    attributes:
+      label: go2rtc (camera and live view only)
+      description: Run by Home Assistant, or your own server with its version. The diagnostics show it under `camera` → `go2rtc`.
+      placeholder: "Run by Home Assistant"
+
+  - type: input
+    id: stations
+    attributes:
+      label: Entrance stations
+      description: How many, and which ones are affected.
+      placeholder: "1 camera station"
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened, and what you expected
+      description: The steps, the exact error message, when it started (after an update?).
+    validations:
+      required: true
+
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often?
+      options:
+        - Every time
+        - Sometimes
+        - Once
+    validations:
+      required: true
+
+  - type: dropdown
+    id: official_app
+    attributes:
+      label: Does the same thing work in the official Aiphone app at that moment?
+      options:
+        - "Yes"
+        - "No"
+        - Not tried
+
+  - type: checkboxes
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: |
+        Device page → ⋮ → **Download diagnostics**, right after the problem happens: they keep the recent sessions, connections and errors. They are redacted, but check them before attaching them below.
+      options:
+        - label: I attached the diagnostics file below.
+
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Diagnostics file and logs
+      description: |
+        Drag the diagnostics file here. For more detail, enable debug logging on the integration's page (⋮ → **Enable debug logging**), reproduce the problem, then disable it: Home Assistant downloads the log, which you can attach too.
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: I removed the identifiers of my installation from everything above.
+          required: true
