@@ -6,18 +6,25 @@ it up to date with your changes.
 
 ## Reporting a bug
 
-Open an issue with:
+Open an [issue](https://github.com/gclem/hass-aiphone-jo/issues/new/choose) with
+the form that fits (pairing problem, other bug, question, feature request). It
+asks for:
 
-- the integration and Home Assistant versions;
+- the integration and Home Assistant versions, the monitor firmware and your
+  country (the Aiphone cloud uses a server per region);
 - what you did, what you expected and what happened;
 - the error message or code shown, if any;
-- relevant logs or the integration diagnostics
-  (*Settings → Devices & services → Aiphone JO → ⋮ → Download diagnostics*).
+- a debug log taken while reproducing the problem (*Aiphone JO → ⋮ → Enable
+  debug logging*, then *Disable debug logging* to download it; while pairing,
+  through `configuration.yaml`) and the integration diagnostics (*device page
+  → ⋮ → Download diagnostics*).
 
 Before sharing anything, remove what identifies your installation: MAC
 addresses, client IDs, MQTT topics, cloud endpoints, IP addresses, serial
 numbers, certificates, keys, one-time passwords and credentials. Diagnostics
-are redacted, but check them anyway.
+are redacted, but check them anyway. If you reply to an issue by e-mail, GitHub
+publishes your signature and the quoted message: reply on GitHub, or remove
+them.
 
 ## Development setup
 

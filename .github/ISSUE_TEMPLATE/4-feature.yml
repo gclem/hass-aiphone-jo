@@ -1,0 +1,28 @@
+name: Feature request
+description: Something the integration should do, or do differently.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you would like to do
+      description: The situation and what you expect from Home Assistant.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: official_app
+    attributes:
+      label: Does the official Aiphone app do it?
+      options:
+        - "Yes"
+        - "No"
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Your monitor firmware, entrance stations, or anything that helps.
